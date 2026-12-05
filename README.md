@@ -45,3 +45,5 @@ py -3.13 -m unittest discover -s tests -v
 업데이트는 GitHub Releases의 최신 정식 버전을 조회합니다. 앱에 고정된 RSA 공개키로 서명과 설치 파일 해시를 검증하고 작업이 끝나면 적용합니다. 이전 버전과 업데이트 전 DB 백업을 보존합니다. 이 서명은 앱 내부 업데이트 검증용이며 Windows Authenticode 인증서 서명과 별개입니다.
 
 GitHub Actions는 main과 PR에서 Windows 빌드, 단위 테스트, 설치 검증을 수행합니다. 유지보수자는 새 버전에 VERSION을 올리고 검증된 빌드에 `scripts/sign.ps1`을 적용해 설치 파일, release.json, release.sig를 해당 버전의 정식 릴리스에 함께 게시합니다. 태그 기반 자동 서명을 선택할 때에는 기존 공개키와 짝이 맞는 전용 키를 저장소의 Actions 비밀 RELEASE_SIGNING_KEY로 설정합니다. 로컬 서명은 Windows 사용자에게 귀속된 DPAPI 보호 키 파일을 사용할 수 있습니다.
+
+로컬 배포 방식에서는 새 버전의 코드를 main에 반영하고 빌드·테스트한 뒤 `./scripts/publish.ps1`을 실행합니다. 스크립트가 로컬에서 서명하고 GitHub 초안 릴리스에 파일을 올려 각 해시를 확인한 후 정식으로 게시합니다. 기본 키 위치는 현재 사용자의 로컬 앱 데이터 폴더 아래 `AI Labor Supporter/maintainer/release-signing.dpapi`입니다. 개인 키는 이 방식에서 PC에 보관합니다.

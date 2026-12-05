@@ -4,9 +4,9 @@ Windows 개인용 일정·업무 비서입니다. 펫을 누르면 선택한 Edg
 
 ## 설치와 시작
 
-[최신 Windows 설치 파일](https://github.com/tkdwo1224-cmd/AI-labor-supporter/releases/latest/download/AI-Labor-Supporter-Setup.exe)을 실행합니다. Windows 10/11 x64와 .NET Framework 4.8을 대상으로 합니다. Python 실행 환경과 SQLite는 설치 파일에 포함되어 있습니다.
+[최신 Windows 배포 ZIP](https://github.com/tkdwo1224-cmd/AI-labor-supporter/releases/latest/download/AI-Labor-Supporter-Windows-x64.zip)의 압축을 모두 풀고 `AI-Labor-Supporter-Setup.exe`를 실행합니다. Windows 10/11 x64와 .NET Framework 4.8을 대상으로 합니다. Python 실행 환경과 SQLite는 설치 파일에 포함되어 있습니다.
 
-1. 처음 한 번 브라우저를 선택합니다. 설치된 브라우저와 Codex CLI를 재사용합니다. 선택한 브라우저가 없으면 Windows 패키지 관리자로 설치하고, Codex가 없으면 공식 Windows 배포본을 내려받아 해시를 검증합니다. 오프라인에서도 설치된 브라우저로 일정부터 사용할 수 있습니다.
+1. 첫 실행에 환경을 자동으로 설정합니다. Edge 또는 Chrome과 Codex CLI가 이미 설치되어 있으면 그대로 사용합니다. 지원 브라우저가 없으면 WinGet으로 Edge 설치를 시도하고, Codex CLI가 없으면 공식 Windows 패키지의 해시를 검증한 뒤 설치합니다. Codex 설치를 완료하지 못해도 브라우저가 있으면 일정을 사용할 수 있습니다. 브라우저는 설정에서 바꿀 수 있습니다.
 2. **오늘 → 일정 추가**에서 제목과 기한을 입력합니다. 시간이 지정된 일정의 기본 알림은 기한 시각입니다. 다음 알림을 별도로 지정하거나 회신 대기로 관리할 수 있습니다.
 3. **설정**에서 계정과 PC 검색 폴더를 연결합니다. 펫은 드래그로 옮기고, 오른쪽 클릭으로 도구함·설정·종료를 선택합니다. Windows에 로그인하면 다시 실행됩니다.
 
@@ -41,10 +41,10 @@ py -3.13 -m unittest discover -s tests -v
 ./scripts/build.ps1
 ```
 
-빌드 스크립트는 python.org의 고정된 CPython 임베디드 런타임을 SHA-256으로 검증하고 Windows 런처와 함께 패키징합니다. 설치 파일과 업데이트 명세는 `dist`에 생성됩니다. 설치 파일의 `--self-test <빈 테스트 폴더>` 옵션은 실제 번들을 풀고 로컬 서비스를 기동해 일정 저장·삭제를 점검합니다. 이 모드는 시작 프로그램에 등록하지 않습니다.
+빌드 스크립트는 python.org의 고정된 CPython 임베디드 런타임을 SHA-256으로 검증하고 Windows 런처와 함께 패키징합니다. 설치 파일, 설치 안내를 담은 배포 ZIP, 업데이트 명세는 `dist`에 생성됩니다. 설치 파일의 `--self-test <빈 테스트 폴더>` 옵션은 실제 번들을 풀고 로컬 서비스를 기동해 일정 저장·삭제를 점검합니다. 이 모드는 시작 프로그램에 등록하지 않습니다.
 
 업데이트는 GitHub Releases의 최신 정식 버전을 조회합니다. 앱에 고정된 RSA 공개키로 서명과 설치 파일 해시를 검증하고 작업이 끝나면 적용합니다. 이전 버전과 업데이트 전 DB 백업을 보존합니다. 이 서명은 앱 내부 업데이트 검증용이며 Windows Authenticode 인증서 서명과 별개입니다.
 
-GitHub Actions는 main과 PR에서 Windows 빌드, 단위 테스트, 설치 검증을 수행합니다. 유지보수자는 새 버전에 VERSION을 올리고 검증된 빌드에 `scripts/sign.ps1`을 적용해 설치 파일, release.json, release.sig를 해당 버전의 정식 릴리스에 함께 게시합니다. 태그 기반 자동 서명을 선택할 때에는 기존 공개키와 짝이 맞는 전용 키를 저장소의 Actions 비밀 RELEASE_SIGNING_KEY로 설정합니다. 로컬 서명은 Windows 사용자에게 귀속된 DPAPI 보호 키 파일을 사용할 수 있습니다.
+GitHub Actions는 main과 PR에서 Windows 빌드, 단위 테스트, ZIP 압축 해제 및 설치 검증을 수행합니다. 새 버전의 정식 릴리스에는 설치 파일, 배포 ZIP, release.json, release.sig를 함께 게시합니다. 태그 기반 자동 서명을 선택할 때에는 기존 공개키와 짝이 맞는 전용 키를 저장소의 Actions 비밀 RELEASE_SIGNING_KEY로 설정합니다. 로컬 서명은 Windows 사용자에게 귀속된 DPAPI 보호 키 파일을 사용할 수 있습니다.
 
 로컬 배포 방식에서는 새 버전의 코드를 main에 반영하고 빌드·테스트한 뒤 `./scripts/publish.ps1`을 실행합니다. 스크립트가 로컬에서 서명하고 GitHub 초안 릴리스에 파일을 올려 각 해시를 확인한 후 정식으로 게시합니다. 기본 키 위치는 현재 사용자의 로컬 앱 데이터 폴더 아래 `AI Labor Supporter/maintainer/release-signing.dpapi`입니다. 개인 키는 이 방식에서 PC에 보관합니다.

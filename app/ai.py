@@ -10,10 +10,12 @@ import time
 
 def find_codex():
     local = Path(os.environ.get("LOCALAPPDATA", "."))
+    root = Path(os.environ.get("SUPPORTER_ROOT", local / "AI Labor Supporter"))
     for candidate in (
+        root / "bin/codex/codex-x86_64-pc-windows-msvc.exe",
         shutil.which("codex.exe"),
         local / "Programs/OpenAI/Codex/bin/codex.exe",
-        local / "AI Labor Supporter/bin/codex.exe",
+        root / "bin/codex.exe",
         shutil.which("codex"),
     ):
         if (

@@ -19,11 +19,26 @@ if ($head -ne $publishedHead[0] -or (git -C $repo status --porcelain --untracked
     throw 'Publish from the clean main revision stored on GitHub.'
 }
 $installer = 'AI-Labor-Supporter-Setup.exe'
+$distribution = 'AI-Labor-Supporter-Windows-x64.zip'
 $manifest = Get-Content -Raw -LiteralPath (Join-Path $Directory 'release.json') | ConvertFrom-Json
 $hash = (Get-FileHash -LiteralPath (Join-Path $Directory $installer)).Hash
 if ($manifest.version -ne $version -or $manifest.file -ne $installer -or $manifest.sha256 -ne $hash) {
     throw 'Installer and release manifest do not match this version.'
 }
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $Directory $distribution))
+try {
+    $entry = $zip.GetEntry($installer)
+    if (!$entry -or !$zip.GetEntry('START-HERE.txt') -or $zip.Entries.Count -ne 2) {
+        throw 'Distribution ZIP must contain the installer and START-HERE.txt.'
+    }
+    $stream = $entry.Open()
+    try {
+        if ((Get-FileHash -InputStream $stream).Hash -ne $hash) {
+            throw 'Distribution ZIP and signed installer do not match.'
+        }
+    } finally { $stream.Dispose() }
+} finally { $zip.Dispose() }
 & (Join-Path $PSScriptRoot 'sign.ps1') -Directory $Directory -ProtectedKey $ProtectedKey
 
 # Use the existing git credential helper for the same repository host.
@@ -43,7 +58,7 @@ if (!$release) {
 }
 if ($release.target_commitish -ne $head) { throw 'The existing draft belongs to another revision.' }
 $uploadBase = $release.upload_url.Split('{')[0]
-foreach ($name in @($installer,'release.json','release.sig')) {
+foreach ($name in @($installer,$distribution,'release.json','release.sig')) {
     $file = Join-Path $Directory $name
     $digest = 'sha256:' + (Get-FileHash -LiteralPath $file).Hash.ToLowerInvariant()
     $existing = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1

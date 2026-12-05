@@ -38,7 +38,21 @@ try {
   if($LASTEXITCODE){throw 'Windows launcher build failed'}
   $manifest=[ordered]@{version=$version;file='AI-Labor-Supporter-Setup.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()}
   [IO.File]::WriteAllText((Join-Path $OutputDirectory 'release.json'),($manifest | ConvertTo-Json -Compress),$utf8)
+  $distribution=Join-Path $OutputDirectory 'AI-Labor-Supporter-Windows-x64.zip'
+  $archivePath=Join-Path $OutputDirectory ('.'+[guid]::NewGuid().ToString('N')+'.zip')
+  try {
+    $archive=[IO.Compression.ZipFile]::Open($archivePath,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+      $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$exe,'AI-Labor-Supporter-Setup.exe',[IO.Compression.CompressionLevel]::NoCompression)
+      $guide=Join-Path $PSScriptRoot 'START-HERE.txt'
+      $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$guide,'START-HERE.txt')
+    } finally { $archive.Dispose() }
+    Move-Item -LiteralPath $archivePath -Destination $distribution -Force
+  } finally {
+    if(Test-Path -LiteralPath $archivePath){Remove-Item -LiteralPath $archivePath}
+  }
   Write-Output $exe
+  Write-Output $distribution
 } finally {
   $resolved=[IO.Path]::GetFullPath($tmp)
   if($resolved.StartsWith(([IO.Path]::GetFullPath($cache)+[IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase)){

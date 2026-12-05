@@ -259,8 +259,6 @@ static class Program
                 File.WriteAllText(Path.Combine(Root, "smoke-ok.txt"), Version + " / " + Url, Encoding.UTF8);
                 return 0;
             }
-            Register();
-            File.WriteAllText(currentFile, Version);
             bool setup = !File.Exists(Path.Combine(Root, "setup-v1.ok"));
             if (setup)
             {
@@ -271,6 +269,8 @@ static class Program
                 }
                 File.WriteAllText(Path.Combine(Root, "setup-v1.ok"), "1");
             }
+            Register();
+            File.WriteAllText(currentFile, Version);
             using (var pet = new Pet(!args.Contains("--background") || setup, args.Contains("--connections"))) Application.Run(pet);
             return 0;
         }
@@ -320,6 +320,38 @@ static class Program
 
 static class Desktop
 {
+    const string CodexEntrypoint = "codex-x86_64-pc-windows-msvc.exe";
+    static readonly object CodexInstallLock = new object();
+
+    internal static string FindBrowser()
+    {
+        return new[] { "edge", "chrome" }.FirstOrDefault(id => Browser(id) != null);
+    }
+
+    internal static string InstallBrowser()
+    {
+        var installed = FindBrowser();
+        if (installed != null)
+            return installed;
+        try
+        {
+            using (var p = Program.Start(
+                       "winget.exe", "install --id Microsoft.Edge --exact --source winget --silent --no-upgrade " +
+                                     "--accept-package-agreements --accept-source-agreements --disable-interactivity"))
+            {
+                p.WaitForExit();
+            }
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            throw new Exception("Windows에서 WinGet을 실행할 수 없습니다. Edge 또는 Chrome을 설치한 뒤 ‘다시 확인’을 누르세요.");
+        }
+        installed = FindBrowser();
+        if (installed == null)
+            throw new Exception("Edge 설치를 확인하지 못했습니다. 인터넷과 설치 권한을 확인하거나 Edge 또는 Chrome을 설치한 뒤 ‘다시 확인’을 누르세요.");
+        return installed;
+    }
+
     internal static string Browser(string id)
     {
         string part =
@@ -336,6 +368,10 @@ static class Desktop
     }
     internal static string Codex()
     {
+        string packaged = Path.Combine(Program.Root, "bin", "codex", CodexEntrypoint);
+        if (File.Exists(packaged))
+            return packaged;
+
         var bins =
             new List<string> { Path.Combine(Program.Root, "bin"),
                                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -357,13 +393,19 @@ static class Desktop
     }
     internal static void InstallCodex()
     {
-        if (Codex() != null)
-            return;
-        const string file = "codex-x86_64-pc-windows-msvc.exe.zip";
+        lock (CodexInstallLock)
+        {
+            if (Codex() == null)
+                DownloadCodex();
+        }
+    }
+
+    static void DownloadCodex()
+    {
+        const string file = CodexEntrypoint + ".zip";
         string bin = Path.Combine(Program.Root, "bin");
         Directory.CreateDirectory(bin);
         string tmp = Path.Combine(bin, Guid.NewGuid().ToString("N") + ".zip");
-        string staging = tmp + ".exe";
         try
         {
             using (var web = new WebClient())
@@ -388,22 +430,31 @@ static class Desktop
                     if ("sha256:" + dig != (string)match["digest"])
                         throw new Exception("CLI 다운로드 검증 실패");
                 }
-                using (var zip = ZipFile.OpenRead(tmp))
-                {
-                    var ent =
-                        zip.Entries.First(e => e.Name == "codex.exe" || e.Name == "codex-x86_64-pc-windows-msvc.exe");
-                    ent.ExtractToFile(staging);
-                }
-                if (!File.Exists(Path.Combine(bin, "codex.exe")))
-                    File.Move(staging, Path.Combine(bin, "codex.exe"));
+                InstallCodexPackage(tmp, bin);
             }
         }
         finally
         {
             if (File.Exists(tmp))
                 File.Delete(tmp);
-            if (File.Exists(staging))
-                File.Delete(staging);
+        }
+    }
+
+    static void InstallCodexPackage(string archive, string bin)
+    {
+        string staging = Path.Combine(bin, ".codex-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            // Keep the official package layout so the CLI can locate its Windows helpers.
+            ZipFile.ExtractToDirectory(archive, staging);
+            if (!File.Exists(Path.Combine(staging, CodexEntrypoint)))
+                throw new Exception("공식 Codex CLI 압축 파일에서 실행 파일을 찾지 못했습니다.");
+            Directory.Move(staging, Path.Combine(bin, "codex"));
+        }
+        finally
+        {
+            if (Directory.Exists(staging))
+                Directory.Delete(staging, true);
         }
     }
 }

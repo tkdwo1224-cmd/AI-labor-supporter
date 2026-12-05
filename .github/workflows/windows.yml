@@ -17,11 +17,15 @@ jobs:
           python-version: '3.13'
       - run: python -m unittest discover -s tests -v
       - run: ./scripts/build.ps1
-      - name: Installed runtime smoke test
+      - name: Extract and test the distribution ZIP
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'assistant-smoke'
-          $run = Start-Process -FilePath './dist/AI-Labor-Supporter-Setup.exe' -ArgumentList @('--self-test', ('"' + $dir + '"')) -Wait -PassThru
+          $package = Join-Path $env:RUNNER_TEMP 'assistant-package'
+          Expand-Archive './dist/AI-Labor-Supporter-Windows-x64.zip' $package
+          $exe = Join-Path $package 'AI-Labor-Supporter-Setup.exe'
+          if (!(Test-Path (Join-Path $package 'START-HERE.txt')) -or (Get-FileHash $exe).Hash -ne (Get-FileHash './dist/AI-Labor-Supporter-Setup.exe').Hash) { throw 'Release ZIP contents do not match the installer' }
+          $run = Start-Process -FilePath $exe -ArgumentList @('--self-test', ('"' + $dir + '"')) -Wait -PassThru
           if ($run.ExitCode -ne 0 -or !(Test-Path (Join-Path $dir 'smoke-ok.txt'))) { throw 'Installer smoke test failed' }
       - uses: actions/upload-artifact@v4
         with:
@@ -52,4 +56,4 @@ jobs:
             return
           }
           ./scripts/sign.ps1 -Directory dist
-          gh release create $tag ./dist/AI-Labor-Supporter-Setup.exe ./dist/release.json ./dist/release.sig --verify-tag --generate-notes
+          gh release create $tag ./dist/AI-Labor-Supporter-Setup.exe ./dist/AI-Labor-Supporter-Windows-x64.zip ./dist/release.json ./dist/release.sig --verify-tag --generate-notes

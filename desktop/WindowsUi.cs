@@ -15,82 +15,69 @@ namespace LaborSupporter
 {
 class SetupForm : Form
 {
-    ComboBox browser = new ComboBox();
-    CheckBox cli = new CheckBox();
-    Button go = new Button();
-    Label info = new Label();
+    readonly Button retry = new Button();
+    readonly Label info = new Label();
+    bool configuring;
+
     public SetupForm()
     {
         Text = "하루 비서 · 첫 설정";
-        ClientSize = new Size(425, 220);
+        ClientSize = new Size(460, 158);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Malgun Gothic", 10);
         BackColor = Color.White;
-        var label = new Label { Text = "비서를 열 브라우저", Left = 24, Top = 21, Width = 300 };
-        Controls.Add(label);
-        browser.SetBounds(24, 49, 370, 26);
-        browser.DropDownStyle = ComboBoxStyle.DropDownList;
-        browser.Items.AddRange(new object[] { "Microsoft Edge", "Google Chrome" });
-        browser.SelectedIndex = Desktop.Browser("edge") != null ? 0 : 1;
-        Controls.Add(browser);
-        bool has = Desktop.Codex() != null;
-        cli.Text = has ? "Codex CLI 설치됨" : "누락된 Codex CLI 설치";
-        cli.Checked = !has;
-        cli.Enabled = !has;
-        cli.SetBounds(24, 90, 360, 25);
-        Controls.Add(cli);
-        info.SetBounds(24, 121, 370, 42);
-        info.Text = "호환되는 프로그램은 그대로 사용합니다.";
+        info.SetBounds(24, 23, 412, 79);
+        info.Text = "실행 환경을 확인하고 있습니다…";
         Controls.Add(info);
-        go.Text = "비서 시작";
-        go.SetBounds(280, 169, 115, 32);
-        go.Click += async (s, e) => await Finish();
-        Controls.Add(go);
-        AcceptButton = go;
+        retry.Text = "다시 확인";
+        retry.SetBounds(320, 107, 116, 32);
+        retry.Visible = false;
+        retry.Click += async (s, e) => await Configure();
+        Controls.Add(retry);
+        Shown += async (s, e) => await Configure();
+        FormClosing += (s, e) => e.Cancel = configuring;
     }
-    async Task Finish()
+
+    async Task Configure()
     {
-        go.Enabled = false;
-        browser.Enabled = false;
+        configuring = true;
+        retry.Visible = false;
         try
         {
-            string which = browser.SelectedIndex == 0 ? "edge" : "chrome";
-            if (Desktop.Browser(which) == null)
+            string browser = Desktop.FindBrowser();
+            if (browser == null)
             {
-                info.Text = "선택한 브라우저를 설치하고 있습니다…";
-                string pkg = which == "edge" ? "Microsoft.Edge" : "Google.Chrome";
-                await Task.Run(
-                    () =>
-                    {
-                        using (var p = Program.Start(
-                                   "winget.exe", "install --id " + pkg +
-                                                     " -e --accept-package-agreements --accept-source-agreements"))
-                            p.WaitForExit();
-                    });
-                if (Desktop.Browser(which) == null)
-                    throw new Exception("브라우저 설치를 확인하지 못했습니다. 설치된 브라우저를 선택해 주세요.");
+                info.Text = "Microsoft Edge를 설치하고 있습니다…";
+                browser = await Task.Run(() => Desktop.InstallBrowser());
             }
-            if (cli.Checked)
+            Program.Call("settings", "browser", browser);
+            if (Desktop.Codex() == null)
             {
-                info.Text = "Codex CLI를 내려받고 있습니다…";
-                await Task.Run((Action)Desktop.InstallCodex);
+                info.Text = "Codex CLI를 설치하고 있습니다. 인터넷 속도에 따라 몇 분 걸릴 수 있습니다.";
+                try
+                {
+                    await Task.Run((Action)Desktop.InstallCodex);
+                }
+                catch (Exception ex)
+                {
+                    Program.Report("Codex CLI 설치를 완료하지 못했습니다.\n" + ex.Message +
+                                   "\n일정과 수신함은 지금 사용할 수 있습니다. 나중에 설정 → Codex CLI → 설치를 누르세요.");
+                }
             }
-            Program.Call("settings", "browser", which);
+            configuring = false;
             DialogResult = DialogResult.OK;
-            Close();
         }
         catch (Exception ex)
         {
-            info.Text = "설치 확인 필요";
-            Program.Report(ex.Message + "\nCLI 설치를 해제하면 일정을 먼저 사용할 수 있습니다.");
+            info.Text = ex.Message;
+            retry.Visible = true;
         }
         finally
         {
-            go.Enabled = true;
-            browser.Enabled = true;
+            configuring = false;
         }
     }
 }

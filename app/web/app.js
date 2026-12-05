@@ -360,7 +360,7 @@ const providerHelp = {
   Notion: [
     "Notion 연결 관리",
     "https://www.notion.so/my-integrations",
-    "Notion에서 읽기 권한이 있는 연결을 만들고 대상 페이지의 메뉴에서 그 연결에 접근을 허용하세요. 토큰을 입력한 뒤 공유된 페이지를 선택할 수 있습니다.",
+    "토큰을 입력하고 ‘공유 페이지 찾기’를 누른 뒤 가져올 페이지를 선택하세요.",
   ],
 };
 const credFields = {
@@ -382,6 +382,40 @@ const credFields = {
     ["claude_model", "사용 가능한 모델 ID"],
   ],
 };
+function notionTarget(manual) {
+  if (manual)
+    return `<label>페이지 링크 또는 데이터 소스 ID<input name="notion_id" autocomplete="off" spellcheck="false" placeholder="Notion 페이지에서 복사한 링크 또는 ID"></label>
+      <label>대상 종류<select name="notion_type"><option value="page">페이지</option><option value="data_source">데이터 소스</option></select></label>
+      <div class="actions">${btn("notion-picker", "공유 페이지 목록에서 선택")}</div>`;
+  return `<div id="notion-filter" hidden><label>페이지 제목으로 검색<input type="search" id="notion-query" autocomplete="off" maxlength="180"></label></div>
+    <div class="actions">${btn("notion-discover", "공유 페이지 찾기")}</div>
+    <div id="notion-results" aria-live="polite"></div>
+    <div class="actions">${btn("notion-manual", "링크 또는 ID 직접 입력")}</div>`;
+}
+async function findNotionPages() {
+  const form = $("#credform");
+  const token = form.elements.notion_key.value.trim();
+  if (!token) throw Error("먼저 Notion 토큰을 입력해 주세요.");
+  const result = $("#notion-results");
+  const query = $("#notion-query").value.trim();
+  $("#dialog .feedback").textContent = "";
+  result.textContent = "공유된 페이지를 찾고 있습니다…";
+  let response;
+  try {
+    response = await api("notion.pages", { token, query });
+  } catch (err) {
+    if (result.isConnected && token === form.elements.notion_key.value.trim())
+      result.textContent = err.message;
+    return;
+  }
+  if (!result.isConnected || token !== form.elements.notion_key.value.trim())
+    return;
+  const { pages, more } = response;
+  $("#notion-filter").hidden = !(more || query);
+  result.innerHTML = pages.length
+    ? `<label>공유된 페이지<select name="notion_id" id="notion-select"><option value="">가져올 페이지를 선택하세요</option>${pages.map((p) => `<option value="${E(p.id)}" data-kind="${E(p.type)}">${E(p.title)} · ${p.type === "page" ? "페이지" : "데이터 소스"}</option>`).join("")}</select></label>`
+    : `<p class="muted small">${query ? "일치하는 페이지가 없습니다. 제목을 바꿔 다시 찾아보세요." : "공유된 페이지가 없습니다. Notion의 ‘하루 비서 → 콘텐츠 사용 권한’에서 가져올 페이지를 추가한 뒤 다시 찾아보세요."}</p>`;
+}
 function connect(service, oauth = false) {
   const help = providerHelp[service];
   const fields = oauth
@@ -402,7 +436,7 @@ function connect(service, oauth = false) {
     .join("");
   const notion =
     service === "Notion"
-      ? `<div class="actions">${btn("notion-discover", "공유 페이지 찾기")}</div><div id="notion-results"></div><label>페이지 링크 또는 데이터 소스 ID<input required name="notion_id" autocomplete="off"></label><label>대상 종류<select name="notion_type"><option value="page">페이지</option><option value="data_source">데이터 소스</option></select></label>`
+      ? `<div id="notion-target" class="stack">${notionTarget(false)}</div>`
       : "";
   const alternatives =
     service === "Gmail"
@@ -567,25 +601,10 @@ document.addEventListener("click", async (ev) => {
     } else if (a === "connect") connect(id);
     else if (a === "gmail-oauth" || a === "gmail-imap")
       connect("Gmail", a === "gmail-oauth");
-    else if (a === "notion-discover") {
-      const form = $("#credform"),
-        token = form.elements.notion_key.value.trim();
-      if (!token) throw Error("먼저 Notion 토큰을 입력해 주세요.");
-      const { pages, more } = await api("notion.pages", { token });
-      const result = $("#notion-results");
-      if (!result) return;
-      if (!pages.length) {
-        result.textContent =
-          "접근할 수 있는 페이지가 없습니다. Notion에서 페이지를 연결에 공유한 다음 다시 눌러 주세요.";
-        return;
-      }
-      result.innerHTML = `<label>공유된 페이지<select id="notion-select"><option value="">선택하세요</option>${pages.map((p, i) => `<option value="${i}">${E(p.title)} · ${p.type === "page" ? "페이지" : "데이터 소스"}</option>`).join("")}</select></label>${more ? "<small>목록에 없으면 아래에 링크를 직접 입력하세요.</small>" : ""}`;
-      $("#notion-select").onchange = (e) => {
-        const v = e.target.value;
-        if (v === "") return;
-        form.elements.notion_id.value = pages[v].id;
-        form.elements.notion_type.value = pages[v].type;
-      };
+    else if (a === "notion-discover") await findNotionPages();
+    else if (a === "notion-manual" || a === "notion-picker") {
+      $("#notion-target").innerHTML = notionTarget(a === "notion-manual");
+      $("#dialog .feedback").textContent = "";
     } else if (a === "sync") {
       toast("자료를 가져오고 있습니다.");
       const x = await api("connection.sync", { service: id });
@@ -707,6 +726,17 @@ document.addEventListener("change", async (e) => {
 });
 document.addEventListener("input", (e) => {
   if (e.target.closest("#prefs,#searchform,#askform")) formDirty = true;
+  if (e.target.name === "notion_key" && $("#notion-results")) {
+    $("#notion-results").replaceChildren();
+    $("#notion-query").value = "";
+    $("#notion-filter").hidden = true;
+  }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.isComposing && e.target.id === "notion-query") {
+    e.preventDefault();
+    e.target.form.querySelector('[data-act="notion-discover"]').click();
+  }
 });
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -740,6 +770,18 @@ document.addEventListener("submit", async (e) => {
       toast("설정을 저장했습니다.");
     }
     if (f.getAttribute("id") === "credform") {
+      if (d.service === "Notion" && $("#notion-results")) {
+        const choice = $("#notion-select")?.selectedOptions[0];
+        if (!choice) {
+          f.querySelector('[data-act="notion-discover"]').click();
+          return;
+        }
+        if (!choice.value)
+          throw Error(
+            "‘공유된 페이지’ 목록에서 가져올 페이지를 선택해 주세요.",
+          );
+        d.notion_type = choice.dataset.kind;
+      }
       if (b) b.textContent = "연결 확인 중…";
       const r = await api("connection.save", d);
       await refresh();

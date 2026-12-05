@@ -17,7 +17,7 @@ import ssl
 import threading
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, quote
+from urllib.parse import urlencode, quote, urlsplit
 from urllib.request import Request, urlopen
 from storage import now
 import ai
@@ -98,6 +98,14 @@ def request_json(url, headers=None, data=None, form=False):
                 raise ValueError("응답이 너무 큽니다.")
             return json.loads(raw)
     except HTTPError as e:
+        if url.startswith("https://api.notion.com/v1/"):
+            guidance = {
+                401: "Notion에서 토큰을 인증하지 못했습니다. ‘하루 비서’의 API 통합 토큰을 다시 복사해 주세요.",
+                403: "Notion에서 읽기 권한을 허용하지 않았습니다. 연결의 콘텐츠 읽기 권한을 확인해 주세요.",
+                404: "Notion에서 대상을 찾을 수 없습니다. ‘하루 비서’의 콘텐츠 사용 권한에 페이지를 추가하고 공유 페이지 목록에서 다시 선택해 주세요.",
+            }
+            if e.code in guidance:
+                raise ValueError(guidance[e.code]) from None
         raise ServiceError(e.code) from None
     except (URLError, TimeoutError, OSError):
         raise ValueError(
@@ -159,8 +167,6 @@ class Connections:
                 k: str(d.get(k, "")).strip()
                 for k in ("notion_key", "notion_id", "notion_type")
             }
-            if not candidate["notion_key"] or not candidate["notion_id"]:
-                raise ValueError("Notion 토큰과 연결할 페이지를 지정해 주세요.")
         elif service in MAILBOXES:
             prefix = MAILBOXES[service][0]
             user = str(d.get(prefix + "_user", "")).strip()
@@ -519,17 +525,21 @@ class Connections:
         return {"pages": options, "more": bool(result.get("has_more"))}
 
     def notion(self, v):
-        raw = v.get("notion_id", "")
-        ids = re.findall(
-            r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
-            raw.split("?")[0],
+        h = self.notion_headers(v.get("notion_key", ""))
+        raw = v.get("notion_id", "").strip()
+        if not raw:
+            raise ValueError("공유된 페이지를 선택하거나 Notion에서 복사한 페이지 링크를 입력해 주세요.")
+        if "@" in raw and "/" not in raw:
+            raise ValueError("이 칸에 이메일 주소가 입력되었습니다. ‘공유 페이지 목록에서 선택’을 누르거나 Notion 페이지 링크를 붙여 넣으세요.")
+        # Notion links can also contain a view ID in the query or a block ID in the fragment.
+        path = urlsplit(raw).path.rstrip("/")
+        match = re.search(
+            r"(?:^|[-/])([0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$",
+            path,
         )
-        if not ids or not v.get("notion_key"):
-            raise ValueError(
-                "Notion 토큰과 페이지 또는 데이터 소스 ID를 확인해 주세요."
-            )
-        rid = ids[-1]
-        h = self.notion_headers(v["notion_key"])
+        if not match:
+            raise ValueError("Notion 페이지의 ‘링크 복사’로 가져온 주소 또는 데이터 소스 ID를 입력해 주세요.")
+        rid = match.group(1)
         base = "https://api.notion.com/v1/"
 
         def rich(arr):

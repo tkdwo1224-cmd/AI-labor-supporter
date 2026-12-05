@@ -96,6 +96,24 @@ class DirectConnectionTests(unittest.TestCase):
             )
         self.assertTrue(self.conn.status()["Notion"])
 
+    def test_notion_rejects_email_or_missing_target_without_contacting_notion(self):
+        with patch("connections.request_json") as request:
+            for value, message in [("reader@example.invalid", "이메일"), ("", "페이지를 선택")]:
+                with self.subTest(value=value), self.assertRaisesRegex(ValueError, message):
+                    self.conn.setup({"service": "Notion", "notion_key": "test", "notion_id": value})
+            request.assert_not_called()
+        self.assertFalse(self.conn.status()["Notion"])
+        self.assertFalse(self.conn.vault.read())
+
+    def test_notion_page_link_ignores_view_and_block_ids(self):
+        page_id, other = "a" * 32, "b" * 32
+        link = f"https://www.notion.so/team/Plan-{page_id}?v={other}#{other}"
+        responses = [{"id": page_id}, {"results": []}]
+        with patch("connections.request_json", side_effect=responses) as request:
+            self.conn.setup({"service": "Notion", "notion_key": "test", "notion_id": link})
+        self.assertEqual(request.call_args_list[0].args[0], f"https://api.notion.com/v1/pages/{page_id}")
+        self.assertTrue(self.conn.status()["Notion"])
+
     def test_oauth_changes_only_after_successful_exchange(self):
         self.conn.vault.update(client_id="previous", refresh_token="previous-token")
         self.conn.port = 1234

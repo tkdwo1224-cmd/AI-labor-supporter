@@ -1,0 +1,532 @@
+import base64
+import ctypes
+from ctypes import wintypes
+from email import policy
+from email.parser import BytesParser
+from email.utils import parsedate_to_datetime
+from datetime import datetime
+import hashlib
+import html
+import imaplib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import threading
+import time
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, quote
+from urllib.request import Request, urlopen
+from storage import now
+import ai
+
+
+class Blob(ctypes.Structure):
+    _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
+
+
+def protect(data, decrypt=False):
+    buf = (ctypes.c_ubyte * len(data)).from_buffer_copy(data)
+    inp = Blob(len(data), buf)
+    out = Blob()
+    fn = (
+        ctypes.windll.crypt32.CryptUnprotectData
+        if decrypt
+        else ctypes.windll.crypt32.CryptProtectData
+    )
+    if not fn(ctypes.byref(inp), None, None, None, None, 1, ctypes.byref(out)):
+        raise ValueError("현재 Windows 계정에서 자격 증명을 열 수 없습니다.")
+    try:
+        return ctypes.string_at(out.data, out.size)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(out.data, ctypes.c_void_p))
+
+
+class Vault:
+    def __init__(self, folder):
+        self.path = Path(folder) / "credentials.bin"
+        self.lock = threading.RLock()
+
+    def read(self):
+        with self.lock:
+            return (
+                json.loads(protect(self.path.read_bytes(), True))
+                if self.path.exists()
+                else {}
+            )
+
+    def update(self, **changes):
+        with self.lock:
+            d = self.read()
+            d.update(changes)
+            tmp = self.path.with_suffix(".tmp")
+            tmp.write_bytes(protect(json.dumps(d).encode()))
+            os.replace(tmp, self.path)
+
+
+class ServiceError(ValueError):
+    def __init__(self, code):
+        self.code = code
+        super().__init__(
+            f"서비스가 요청을 거절했습니다 (HTTP {code}). 계정 권한과 설정을 확인해 주세요."
+        )
+
+
+def request_json(url, headers=None, data=None, form=False):
+    raw = None
+    h = {"User-Agent": "AI-Labor-Supporter/0.1", **(headers or {})}
+    if data is not None:
+        if form:
+            raw = urlencode(data).encode()
+            h["Content-Type"] = "application/x-www-form-urlencoded"
+        else:
+            raw = json.dumps(data).encode()
+            h["Content-Type"] = "application/json"
+    try:
+        with urlopen(Request(url, data=raw, headers=h), timeout=25) as resp:
+            raw = resp.read(5_000_001)
+            if len(raw) > 5_000_000:
+                raise ValueError("응답이 너무 큽니다.")
+            return json.loads(raw)
+    except HTTPError as e:
+        raise ServiceError(e.code) from None
+    except (URLError, TimeoutError, OSError):
+        raise ValueError(
+            "서비스에 연결할 수 없습니다. 네트워크 연결을 확인해 주세요."
+        ) from None
+
+
+def plain(s):
+    return html.unescape(re.sub(r"<[^>]{0,1000}>", " ", s))
+
+
+def gmail_text(part):
+    parts = part.get("parts", [])
+    if parts:
+        if part.get("mimeType") == "multipart/alternative":
+            part = next(
+                (p for p in parts if p.get("mimeType") == "text/plain"), parts[-1]
+            )
+            return gmail_text(part)
+        return "\n".join(gmail_text(p) for p in parts)[:18000]
+    typ = part.get("mimeType", "")
+    encoded = part.get("body", {}).get("data", "")
+    if typ not in ("text/plain", "text/html") or not encoded:
+        return ""
+    val = base64.urlsafe_b64decode(encoded + "==").decode("utf-8", "replace")
+    return plain(val) if typ == "text/html" else val
+
+
+class Connections:
+    def __init__(self, store):
+        self.store = store
+        self.vault = Vault(store.folder)
+        self.oauth = {}
+        self.locks = {s: threading.Lock() for s in ("Gmail", "네이버", "Notion")}
+        self.port = 0
+
+    def setup(self, d):
+        service = d.get("service")
+        keys = {
+            "Gmail": ("client_id", "client_secret"),
+            "네이버": ("naver_user", "naver_password"),
+            "Notion": ("notion_key", "notion_id", "notion_type"),
+            "Claude": ("claude_key", "claude_model"),
+        }
+        if service not in keys:
+            raise ValueError("알 수 없는 서비스입니다.")
+        fields = {k: str(d.get(k, "")).strip() for k in keys[service] if d.get(k)}
+        self.vault.update(**fields)
+        if service != "Gmail":
+            return {}
+        v = self.vault.read()
+        if not v.get("client_id"):
+            raise ValueError("데스크톱 OAuth 클라이언트 ID를 입력해 주세요.")
+        state = secrets.token_urlsafe(24)
+        verifier = secrets.token_urlsafe(50)
+        redir = f"http://127.0.0.1:{self.port}/oauth/callback"
+        self.oauth = {state: (verifier, redir, time.time() + 600)}
+        challenge = (
+            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
+            .decode()
+            .rstrip("=")
+        )
+        return {
+            "url": "https://accounts.google.com/o/oauth2/v2/auth?"
+            + urlencode(
+                {
+                    "client_id": v["client_id"],
+                    "redirect_uri": redir,
+                    "scope": "https://www.googleapis.com/auth/gmail.readonly",
+                    "state": state,
+                    "code_challenge": challenge,
+                    "code_challenge_method": "S256",
+                    "access_type": "offline",
+                    "response_type": "code",
+                    "prompt": "consent",
+                }
+            )
+        }
+
+    def callback(self, state, code):
+        pending = self.oauth.pop(state, None)
+        if not pending or time.time() > pending[2] or not code:
+            raise ValueError("로그인 요청이 만료되었습니다.")
+        v = self.vault.read()
+        data = {
+            "code": code,
+            "client_id": v["client_id"],
+            "redirect_uri": pending[1],
+            "code_verifier": pending[0],
+            "grant_type": "authorization_code",
+        }
+        if v.get("client_secret"):
+            data["client_secret"] = v["client_secret"]
+        tok = request_json("https://oauth2.googleapis.com/token", data=data, form=True)
+        if not tok.get("refresh_token"):
+            raise ValueError("Google에서 장기 연결 권한을 받지 못했습니다.")
+        self.vault.update(refresh_token=tok["refresh_token"])
+
+    def status(self):
+        v = self.vault.read()
+        return {
+            p: bool(v.get(k))
+            for p, k in [
+                ("Gmail", "refresh_token"),
+                ("네이버", "naver_password"),
+                ("Notion", "notion_key"),
+                ("Claude", "claude_key"),
+            ]
+        }
+
+    def sync(self, provider):
+        if provider not in self.locks:
+            raise ValueError("연동 이름을 확인해 주세요.")
+        lock = self.locks[provider]
+        if not lock.acquire(blocking=False):
+            raise ValueError("이미 동기화 중입니다.")
+        try:
+            v = self.vault.read()
+            cursor = None
+            if provider == "Gmail":
+                rows, cursor = self.gmail(v)
+            elif provider == "네이버":
+                rows, cursor = self.naver(v)
+            else:
+                rows = self.notion(v)
+            self.store.record_items(rows)
+            if cursor:
+                self.store.set("cursor_" + provider, cursor)
+            self.store.set(
+                "sync_" + provider, {"at": now(), "count": len(rows), "error": ""}
+            )
+            return {"count": len(rows)}
+        except Exception as exc:
+            msg = (
+                str(exc)
+                if isinstance(exc, ValueError)
+                else "연동 설정이나 계정 접근 권한을 확인해 주세요."
+            )
+            old = self.store.settings().get("sync_" + provider, {})
+            self.store.set("sync_" + provider, {**old, "error": msg, "attempt": now()})
+            raise ValueError(msg) from None
+        finally:
+            lock.release()
+
+    def gmail(self, v):
+        if not v.get("refresh_token"):
+            raise ValueError("먼저 Gmail을 연결해 주세요.")
+        vals = {
+            "client_id": v["client_id"],
+            "refresh_token": v["refresh_token"],
+            "grant_type": "refresh_token",
+        }
+        if v.get("client_secret"):
+            vals["client_secret"] = v["client_secret"]
+        access = request_json(
+            "https://oauth2.googleapis.com/token", data=vals, form=True
+        )["access_token"]
+        headers = {"Authorization": "Bearer " + access}
+        base = "https://gmail.googleapis.com/gmail/v1/users/me/threads"
+        profile = request_json(
+            "https://gmail.googleapis.com/gmail/v1/users/me/profile", headers
+        )
+        account = hashlib.sha256(profile["emailAddress"].lower().encode()).hexdigest()[
+            :16
+        ]
+        saved = self.store.settings().get("cursor_Gmail", {})
+        cursor = str(profile["historyId"])
+        ids = None
+        if saved.get("account") == account and saved.get("last"):
+            try:
+                hist = request_json(
+                    "https://gmail.googleapis.com/gmail/v1/users/me/history?"
+                    + urlencode(
+                        {
+                            "startHistoryId": saved["last"],
+                            "historyTypes": "messageAdded",
+                            "maxResults": 50,
+                        }
+                    ),
+                    headers,
+                )
+                changes = hist.get("history", [])
+                ids = list(
+                    dict.fromkeys(
+                        m["message"]["threadId"]
+                        for entry in changes
+                        for m in entry.get("messagesAdded", [])
+                        if not {"SPAM", "TRASH", "DRAFT"}.intersection(
+                            m["message"].get("labelIds", [])
+                        )
+                    )
+                )
+                cursor = (
+                    str(changes[-1]["id"])
+                    if changes and hist.get("nextPageToken")
+                    else str(hist["historyId"])
+                )
+            except ServiceError as exc:
+                if exc.code != 404:
+                    raise
+        if ids is None:
+            threads = request_json(
+                base + "?maxResults=30&q=" + quote("{in:inbox in:sent}"), headers
+            ).get("threads", [])
+            ids = [t["id"] for t in threads]
+        rows = []
+        for tid in ids:
+            try:
+                msg = request_json(
+                    base + "/" + quote(tid, safe="") + "?format=full", headers
+                )["messages"]
+            except ServiceError as exc:
+                if exc.code == 404:
+                    continue
+                raise
+            latest = msg[-1]
+            title = next(
+                (
+                    x["value"]
+                    for x in latest["payload"].get("headers", [])
+                    if x["name"].lower() == "subject"
+                ),
+                "(제목 없음)",
+            )
+            body = "\n\n".join(
+                gmail_text(m["payload"])[:4000] or m.get("snippet", "")
+                for m in msg[-5:]
+            )
+            dt = datetime.fromtimestamp(int(latest["internalDate"]) / 1000).isoformat(
+                timespec="seconds"
+            )
+            rows.append(
+                dict(
+                    id="gmail:" + account + ":" + tid,
+                    provider="Gmail",
+                    title=title,
+                    body=body[-15000:],
+                    updated=dt,
+                    origin="https://mail.google.com/mail/u/"
+                    + quote(profile["emailAddress"], safe="")
+                    + "/#all/"
+                    + tid,
+                )
+            )
+        return rows, {"account": account, "last": cursor}
+
+    def naver(self, v):
+        if not v.get("naver_password"):
+            raise ValueError("네이버 IMAP 앱 비밀번호를 입력해 주세요.")
+        rows = []
+        with imaplib.IMAP4_SSL(
+            "imap.naver.com", 993, ssl_context=ssl.create_default_context(), timeout=20
+        ) as box:
+            box.login(v["naver_user"], v["naver_password"])
+            status, _ = box.select("INBOX", readonly=True)
+            if status != "OK":
+                raise ValueError("받은편지함을 열 수 없습니다.")
+            validity = (box.response("UIDVALIDITY")[1] or [b""])[0] or b""
+            account = hashlib.sha256(
+                (v["naver_user"] + ":" + validity.decode()).encode()
+            ).hexdigest()[:20]
+            saved = self.store.settings().get("cursor_네이버", {})
+            last = int(saved.get("last", 0)) if saved.get("account") == account else 0
+            status, data = box.uid(
+                "search", None, *(["UID", str(last + 1) + ":*"] if last else ["ALL"])
+            )
+            if status != "OK":
+                raise ValueError("메일 목록을 가져올 수 없습니다.")
+            uids = [u for u in data[0].split() if int(u) > last]
+            for uid in uids[:60] if last else uids[-30:]:
+                status, parts = box.uid("fetch", uid, "(BODY.PEEK[]<0.160000>)")
+                payload = next((x[1] for x in parts if isinstance(x, tuple)), None)
+                if status != "OK" or not payload:
+                    continue
+                m = BytesParser(policy=policy.default).parsebytes(payload)
+                content = m.get_body(preferencelist=("plain", "html"))
+                body = content.get_content() if content else ""
+                if content and content.get_content_type() == "text/html":
+                    body = plain(body)
+                mid = str(
+                    m.get("Message-ID") or (validity.decode() + ":" + uid.decode())
+                )
+                try:
+                    dt = (
+                        parsedate_to_datetime(str(m["Date"]))
+                        .astimezone()
+                        .replace(tzinfo=None)
+                        .isoformat(timespec="seconds")
+                    )
+                except (ValueError, TypeError, OverflowError):
+                    dt = now()
+                rows.append(
+                    dict(
+                        id="naver:"
+                        + hashlib.sha256((v["naver_user"] + mid).encode()).hexdigest(),
+                        title=str(m.get("Subject", "(제목 없음)")),
+                        provider="네이버",
+                        body=str(body)[:15000],
+                        origin="https://mail.naver.com/",
+                        updated=dt,
+                    )
+                )
+                last = int(uid)
+        return rows, {"account": account, "last": last}
+
+    def notion(self, v):
+        raw = v.get("notion_id", "")
+        ids = re.findall(
+            r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+            raw.split("?")[0],
+        )
+        if not ids or not v.get("notion_key"):
+            raise ValueError(
+                "Notion 토큰과 페이지 또는 데이터 소스 ID를 확인해 주세요."
+            )
+        rid = ids[-1]
+        h = {
+            "Authorization": "Bearer " + v["notion_key"],
+            "Notion-Version": "2025-09-03",
+        }
+        base = "https://api.notion.com/v1/"
+
+        def rich(arr):
+            return "".join(t.get("plain_text", "") for t in arr)
+
+        def page_row(p):
+            props = p.get("properties", {})
+            title = next(
+                (
+                    rich(v.get("title", []))
+                    for v in props.values()
+                    if v.get("type") == "title"
+                ),
+                "Notion 페이지",
+            )
+            lines = [title]
+            for key, val in props.items():
+                typ = val.get("type")
+                x = val.get(typ)
+                if typ == "date" and x:
+                    lines.append(key + " " + x["start"])
+                if typ == "status" and x:
+                    lines.append(key + " " + x["name"])
+                if typ == "people":
+                    lines.append(key + " " + ", ".join(o.get("name", "") for o in x))
+                if typ == "rich_text":
+                    lines.append(key + " " + rich(x))
+            return dict(
+                id="notion:" + p["id"],
+                provider="Notion",
+                title=title,
+                body="\n".join(lines),
+                updated=stamp_service(p.get("last_edited_time")),
+                origin=p.get("url", ""),
+            )
+
+        if v.get("notion_type") == "data_source":
+            rows = []
+            cursor = None
+            while len(rows) < 100:
+                query = {"page_size": min(50, 100 - len(rows))}
+                if cursor:
+                    query["start_cursor"] = cursor
+                res = request_json(base + "data_sources/" + rid + "/query", h, query)
+                rows.extend(page_row(p) for p in res["results"])
+                cursor = res.get("next_cursor")
+                if not cursor:
+                    break
+            return rows
+        row = page_row(request_json(base + "pages/" + rid, h))
+        blocks = request_json(base + "blocks/" + rid + "/children?page_size=100", h)
+        row["body"] += "\n" + "\n".join(
+            rich(b.get(b["type"], {}).get("rich_text", []))
+            for b in blocks.get("results", [])
+        )
+        row["body"] = row["body"][:18000]
+        return [row]
+
+    def summarize(self, ident, engine):
+        with self.store.db() as c:
+            r = c.execute("SELECT * FROM inbox WHERE id=?", (ident,)).fetchone()
+        if not r:
+            raise ValueError("자료를 찾을 수 없습니다.")
+        prompt = (
+            "아래 원문에서 한국어 요약과 내가 할 일을 추출한다. JSON 객체 summary, title, due 필드를 반환한다. "
+            "명시된 날짜만 YYYY-MM-DDTHH:MM 형식으로 적고 시간이 없으면 날짜만, 모르면 빈 문자열로 둔다. "
+            "기준이 되는 원문 시각 "
+            + r["updated"]
+            + "\n원문 자료:\n"
+            + r["title"]
+            + "\n"
+            + r["body"]
+        )
+        if engine == "Claude":
+            v = self.vault.read()
+            if not v.get("claude_key") or not v.get("claude_model"):
+                raise ValueError("설정에서 Claude 키와 모델 ID를 지정해 주세요.")
+            result = request_json(
+                "https://api.anthropic.com/v1/messages",
+                {"x-api-key": v["claude_key"], "anthropic-version": "2023-06-01"},
+                {
+                    "model": v["claude_model"],
+                    "max_tokens": 1200,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            answer = "\n".join(
+                x["text"] for x in result["content"] if x["type"] == "text"
+            )
+        else:
+            answer = ai.ask(prompt, self.store.folder)
+        o = ai.json_object(answer)
+        summary = str(o.get("summary", ""))[:6000]
+        if not summary:
+            raise ValueError("요약 결과가 비어 있습니다.")
+        suggestion = json.dumps(
+            {"title": str(o.get("title", ""))[:240], "due": str(o.get("due", ""))[:20]},
+            ensure_ascii=False,
+        )
+        with self.store.db() as c:
+            updated = c.execute(
+                "UPDATE inbox SET summary=?,suggestion=? WHERE id=? AND body=?",
+                (summary, suggestion, ident, r["body"]),
+            ).rowcount
+        if not updated:
+            raise ValueError("원문이 갱신되었습니다. 요약을 다시 실행해 주세요.")
+        return {"summary": summary, "suggestion": suggestion}
+
+
+def stamp_service(value):
+    try:
+        return (
+            datetime.fromisoformat(value)
+            .astimezone()
+            .replace(tzinfo=None)
+            .isoformat(timespec="seconds")
+        )
+    except (TypeError, ValueError):
+        return now()

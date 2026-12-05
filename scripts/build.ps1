@@ -1,0 +1,47 @@
+param([string]$RuntimeZip, [string]$OutputDirectory)
+$ErrorActionPreference='Stop'
+$repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$version=(Get-Content -Raw -LiteralPath (Join-Path $repo 'VERSION')).Trim()
+if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
+if(!$OutputDirectory){$OutputDirectory=Join-Path $repo 'dist'}
+$null=New-Item -ItemType Directory -Path $OutputDirectory -Force
+$OutputDirectory=(Resolve-Path -LiteralPath $OutputDirectory).Path
+$cache=Join-Path $repo 'build'
+$null=New-Item -ItemType Directory -Path $cache -Force
+if(!$RuntimeZip){$RuntimeZip=Join-Path $cache 'python-3.14.10-embed-amd64.zip'}
+if(!(Test-Path -LiteralPath $RuntimeZip)){Invoke-WebRequest 'https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip' -UseBasicParsing -OutFile $RuntimeZip}
+if((Get-FileHash -LiteralPath $RuntimeZip).Hash -ne '90905E64A840557D8C1BC4F5B74DB3D7EE85E3FFB217611CAC1C7813ACEA4159'){throw 'CPython archive digest mismatch'}
+$tmp=Join-Path $cache ('stage-'+[guid]::NewGuid().ToString('N'))
+$runtime=Join-Path $tmp 'payload/runtime'
+$target=Join-Path $tmp 'payload/app'
+$null=New-Item -ItemType Directory -Path $runtime,$target -Force
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+try {
+  [IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path -LiteralPath $RuntimeZip).Path,$runtime)
+  $utf8=New-Object Text.UTF8Encoding($false)
+  [IO.File]::WriteAllText((Join-Path $runtime 'python314._pth'),"python314.zip"+[Environment]::NewLine+"."+[Environment]::NewLine+"../app"+[Environment]::NewLine,$utf8)
+  Get-ChildItem -LiteralPath (Join-Path $repo 'app') -File -Filter '*.py' | Copy-Item -Destination $target
+  Copy-Item -LiteralPath (Join-Path $repo 'app/web') -Destination $target -Recurse
+  Copy-Item -LiteralPath (Join-Path $repo 'VERSION'),(Join-Path $repo 'release-public.json') -Destination $target
+  $zip=Join-Path $tmp 'bundle.zip'
+  [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $tmp 'payload'),$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
+  $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+  $exe=Join-Path $OutputDirectory 'AI-Labor-Supporter-Setup.exe'
+  $asm=Join-Path $tmp 'Version.cs'
+  [IO.File]::WriteAllText($asm,("[assembly:System.Reflection.AssemblyVersion("+[char]34+$version+".0"+[char]34+")]"),$utf8)
+  $refs=@('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll','System.Web.Extensions.dll','System.IO.Compression.dll','System.IO.Compression.FileSystem.dll','Microsoft.CSharp.dll')
+  $opts=@('/nologo','/target:winexe','/platform:x64','/optimize+','/utf8output','/codepage:65001',('/out:'+$exe),('/resource:'+$zip+',bundle.zip'),('/resource:'+(Join-Path $repo 'VERSION')+',version'))
+  $opts+=@($refs | ForEach-Object {'/r:'+$_})
+  $opts+=@(Get-ChildItem -LiteralPath (Join-Path $repo 'desktop') -Filter '*.cs' | ForEach-Object {$_.FullName})
+  $opts+=$asm
+  & $csc @opts
+  if($LASTEXITCODE){throw 'Windows launcher build failed'}
+  $manifest=[ordered]@{version=$version;file='AI-Labor-Supporter-Setup.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()}
+  [IO.File]::WriteAllText((Join-Path $OutputDirectory 'release.json'),($manifest | ConvertTo-Json -Compress),$utf8)
+  Write-Output $exe
+} finally {
+  $resolved=[IO.Path]::GetFullPath($tmp)
+  if($resolved.StartsWith(([IO.Path]::GetFullPath($cache)+[IO.Path]::DirectorySeparatorChar),[StringComparison]::OrdinalIgnoreCase)){
+    Remove-Item -LiteralPath $resolved -Recurse -Force
+  }
+}

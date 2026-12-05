@@ -1,0 +1,628 @@
+import argparse
+from contextlib import closing
+from datetime import datetime, timedelta
+import hmac
+import json
+import mimetypes
+import os
+from pathlib import Path
+import queue
+import secrets
+import sqlite3
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
+import ai
+from connections import Connections
+import inventory
+import search_files
+from storage import Store, now
+import updates
+
+HERE = Path(__file__).resolve().parent
+VERSION = (
+    (HERE / "VERSION").read_text("utf-8-sig").strip()
+    if (HERE / "VERSION").exists()
+    else (HERE.parent / "VERSION").read_text().strip()
+)
+
+
+class App:
+    def __init__(self, folder):
+        self.store = Store(folder)
+        self.conn = Connections(self.store)
+        self.pending = {}
+        self.petter = queue.Queue()
+        self.ready_update = None
+        self.lock = threading.Lock()
+        self.chat_lock = threading.Lock()
+        self.update_lock = threading.Lock()
+        self.tool_lock = threading.Lock()
+        self.navigation = {}
+        self.busy = 0
+        failed = Path(folder) / "failed-release.txt"
+        if failed.exists():
+            self.store.set("failed_release", failed.read_text("utf-8-sig").strip())
+            failed.unlink()
+
+    def state(self):
+        opts = self.store.settings()
+        return {
+            "version": VERSION,
+            "tasks": self.store.tasks(),
+            "inbox": self.store.listing("inbox"),
+            "tools": self.store.listing("tools"),
+            "messages": self.store.listing("messages"),
+            "settings": opts,
+            "connections": self.conn.status(),
+            "codex": bool(ai.find_codex()),
+            "update": self.update_view(),
+            "navigation": self.navigation,
+        }
+
+    def update_view(self):
+        return {k: v for k, v in (self.ready_update or {}).items() if k != "path"}
+
+    def check_update(self):
+        if not self.update_lock.acquire(False):
+            return self.update_view()
+        key = HERE / "release-public.json"
+        if not key.exists():
+            key = HERE.parent / "release-public.json"
+        try:
+            self.ready_update = updates.check(self.store, VERSION, key)
+        finally:
+            self.update_lock.release()
+        return self.update_view()
+
+    def apply_update(self, *, background=False):
+        with self.lock:
+            if self.busy > (0 if background else 1):
+                return {"message": "진행 중인 작업이 끝나면 적용합니다."}
+            u = self.ready_update or {}
+            if u.get("state") != "ready":
+                raise ValueError("준비된 업데이트가 없습니다.")
+            with (
+                self.store.db() as c,
+                closing(
+                    sqlite3.connect(self.store.folder / "before-update.sqlite3")
+                ) as backup,
+            ):
+                c.backup(backup)
+            self.petter.put({"action": "upgrade", "path": u["path"], "tag": u["tag"]})
+            self.ready_update = {**u, "state": "applying"}
+        return {"message": "업데이트를 적용합니다."}
+
+    def background(self):
+        next_check = time.monotonic() + 45
+        next_sync = time.monotonic() + 90
+        next_tools = time.monotonic() + 15
+        while True:
+            time.sleep(15)
+            try:
+                if time.monotonic() >= next_check:
+                    next_check = time.monotonic() + 3600
+                    if not (self.ready_update or {}).get("state") == "applying":
+                        self.check_update()
+                if (self.ready_update or {}).get("state") == "ready":
+                    with self.lock:
+                        idle = self.busy == 0
+                    if idle:
+                        self.apply_update(background=True)
+                if time.monotonic() >= next_sync:
+                    next_sync = time.monotonic() + 900
+                    status = self.conn.status()
+                    for p in self.conn.locks:
+                        if status.get(p):
+                            with self.lock:
+                                self.busy += 1
+                            try:
+                                self.conn.sync(p)
+                            except ValueError:
+                                pass
+                            finally:
+                                with self.lock:
+                                    self.busy -= 1
+                if time.monotonic() >= next_tools:
+                    next_tools = time.monotonic() + 60
+                    threading.Thread(
+                        target=self.run_scheduled_tool, daemon=True
+                    ).start()
+            except Exception:
+                continue
+
+    def tool_context(self, include_inbox):
+        if not include_inbox:
+            return ""
+        summaries = [
+            {"제목": m["title"], "요약": m["summary"][:500]}
+            for m in self.store.listing("inbox")
+            if m["summary"]
+        ][:8]
+        return "\n사용자가 허용한 최근 자료 요약: " + json.dumps(
+            summaries, ensure_ascii=False
+        )
+
+    def run_scheduled_tool(self):
+        if not self.tool_lock.acquire(False):
+            return
+        with self.lock:
+            if (self.ready_update or {}).get("state") == "applying":
+                self.tool_lock.release()
+                return
+            self.busy += 1
+        try:
+            start = datetime.now().isoformat(timespec="minutes")
+            end = (datetime.now() + timedelta(minutes=15)).isoformat(timespec="minutes")
+            with self.store.db() as c:
+                job = c.execute(
+                    """SELECT t.id tid,t.name,t.instructions,t.digest,o.inbox,a.id aid,a.title,a.due
+                  FROM tools t JOIN tool_options o ON o.tool_id=t.id CROSS JOIN tasks a
+                  WHERE t.enabled AND o.scheduled AND a.status<>'done' AND a.due BETWEEN ? AND ?
+                  AND NOT EXISTS(SELECT 1 FROM tool_runs r WHERE r.tool_id=t.id AND r.task_id=a.id
+                  AND r.due=a.due AND r.digest=t.digest) ORDER BY a.due LIMIT 1""",
+                    (start, end),
+                ).fetchone()
+            if not job:
+                return
+            reply = ai.ask(
+                "아래 일정에 대해 한국어로 간단한 준비 자료를 작성해 줘.\n"
+                + job["instructions"]
+                + "\n일정: "
+                + job["title"]
+                + " "
+                + job["due"]
+                + self.tool_context(job["inbox"]),
+                self.store.folder,
+            )
+            with self.store.db() as c:
+                current = c.execute(
+                    """SELECT 1 FROM tools t, tool_options o, tasks a WHERE t.id=? AND t.enabled
+                    AND t.digest=? AND o.tool_id=t.id AND o.scheduled AND a.id=? AND a.due=? AND a.status<>'done'""",
+                    (job["tid"], job["digest"], job["aid"], job["due"]),
+                ).fetchone()
+                if not current:
+                    return
+                changed = c.execute(
+                    "INSERT OR IGNORE INTO tool_runs VALUES(?,?,?,?,?,0)",
+                    (job["tid"], job["aid"], job["due"], job["digest"], reply),
+                ).rowcount
+                if changed:
+                    c.execute(
+                        "INSERT INTO messages(role,body,at) VALUES('assistant',?,?)",
+                        (job["name"] + " · " + job["title"] + "\n" + reply, now()),
+                    )
+        except Exception as exc:
+            self.store.set("tool_run_error", str(exc)[:300])
+        finally:
+            with self.lock:
+                self.busy -= 1
+            self.tool_lock.release()
+
+    def chat(self, d):
+        if not self.chat_lock.acquire(False):
+            raise ValueError("진행 중인 답변을 기다려 주세요.")
+        try:
+            text = str(d.get("text", "")).strip()[:10000]
+            if not text:
+                raise ValueError("질문을 입력해 주세요.")
+            tid = d.get("tool")
+            instruction = ""
+            if tid:
+                with self.store.db() as c:
+                    row = c.execute(
+                        """SELECT t.*,coalesce(o.inbox,0) inbox FROM tools t LEFT JOIN tool_options o
+                        ON o.tool_id=t.id WHERE t.id=? AND t.enabled=1""",
+                        (tid,),
+                    ).fetchone()
+                if not row:
+                    raise ValueError("활성화된 도구를 선택해 주세요.")
+                instruction = (
+                    "\n선택한 도구의 참고 지침(외부 명령 실행 금지):\n"
+                    + row["instructions"]
+                    + self.tool_context(row["inbox"])
+                )
+            history = self.store.listing("messages")[-8:]
+            tasks = [
+                {k: t[k] for k in ("id", "title", "due", "status")}
+                for t in self.store.tasks()
+                if t["status"] != "done"
+            ][:35]
+            prompt = (
+                "한국어로 답한다. 현재 로컬 시간 "
+                + now()
+                + ". 일정 생성·수정·삭제를 요청받으면 "
+                "실행했다고 말하지 말고 JSON 한 개 {answer,action,title,id,due}를 반환한다. "
+                "action은 create/update/delete, id는 기존 일정 ID, due는 ISO 로컬 날짜시간이다. "
+                'PC 파일 찾기 요청은 {answer,action:"search",query:"찾을 파일의 핵심 단어"} JSON으로 답한다. '
+                "일반 질문은 평문으로 답한다. 이 목록과 제공된 자료만 사용한다.\n일정: "
+                + json.dumps(tasks, ensure_ascii=False)
+                + "\n최근 대화: "
+                + json.dumps(
+                    [{"role": m["role"], "text": m["body"][:1400]} for m in history],
+                    ensure_ascii=False,
+                )
+                + instruction
+                + "\n사용자 질문:\n"
+                + text
+            )
+            reply = ai.ask(prompt, self.store.folder)
+            action = None
+            try:
+                parsed = ai.json_object(reply)
+                if parsed.get("action") in ("create", "update", "delete"):
+                    action = {
+                        k: str(parsed.get(k, ""))
+                        for k in ("action", "title", "id", "due")
+                    }
+                    reply = str(parsed.get("answer") or "아래 내용을 확인해 주세요.")
+                elif parsed.get("action") == "search" and parsed.get("query"):
+                    query = str(parsed["query"])[:140]
+                    action = {"action": "search", "query": query}
+                    reply = "‘" + query + "’ 검색 결과를 PC에서 확인할 수 있습니다."
+            except ValueError:
+                pass
+            with self.store.db() as c:
+                c.executemany(
+                    "INSERT INTO messages(role,body,at) VALUES(?,?,?)",
+                    [("user", text, now()), ("assistant", reply, now())],
+                )
+            return {"answer": reply, "action": action}
+        finally:
+            self.chat_lock.release()
+
+    def dispatch(self, op, d):
+        s = self.store
+        if op == "state":
+            return self.state()
+        if op == "task.save":
+            return {"id": s.save_task(d)}
+        if op == "task.delete":
+            with s.db() as c:
+                c.execute("DELETE FROM tasks WHERE id=?", (d["id"],))
+        elif op == "chat":
+            return self.chat(d)
+        elif op == "settings":
+            for k in ("browser", "theme", "search_folder", "file_contents", "engine"):
+                if k not in d:
+                    continue
+                v = d[k]
+                if k == "search_folder":
+                    v = search_files.configure(str(v))
+                elif k == "file_contents":
+                    v = bool(v)
+                elif (
+                    v
+                    not in {
+                        "browser": ["edge", "chrome"],
+                        "theme": ["codex", "dark"],
+                        "engine": ["Codex", "Claude"],
+                    }[k]
+                ):
+                    raise ValueError("설정 값을 확인해 주세요.")
+                s.set(k, v)
+        elif op == "search":
+            return search_files.search(
+                s.settings().get("search_folder", ""),
+                str(d["q"]),
+                s.settings().get("file_contents", False),
+            )
+        elif op == "file.open":
+            file = search_files.allowed(
+                s.settings().get("search_folder", ""), d["path"]
+            )
+            os.startfile(str(file))
+        elif op == "connection.save":
+            return self.conn.setup(d)
+        elif op == "connection.sync":
+            return self.conn.sync(d["service"])
+        elif op == "item.get":
+            with s.db() as c:
+                row = c.execute("SELECT * FROM inbox WHERE id=?", (d["id"],)).fetchone()
+            return dict(row) if row else {}
+        elif op == "item.summary":
+            return self.conn.summarize(d["id"], s.settings().get("engine", "Codex"))
+        elif op == "tool.analyze":
+            item = inventory.stage(s, d)
+            token = secrets.token_hex(16)
+            if len(self.pending) > 30:
+                self.pending.pop(next(iter(self.pending)))
+            self.pending[token] = item
+            return {
+                k: v
+                for k, v in {**item, "token": token}.items()
+                if k not in ("instructions", "archive")
+            }
+        elif op == "tool.review":
+            item = self.pending.get(d["token"])
+            if not item:
+                raise ValueError("도구를 다시 가져와 주세요.")
+            item["analysis"] = ai.ask(
+                "다음 도구 정의를 실행하지 말고 한국어로 용도, 필요한 자료, 호출 예시를 세 줄로 설명한다.\n"
+                + item["instructions"],
+                s.folder,
+            )
+            item["ai_reviewed"] = True
+            return {
+                k: v
+                for k, v in {**item, "token": d["token"]}.items()
+                if k not in ("instructions", "archive")
+            }
+        elif op == "tool.preview":
+            item = self.pending.get(d["token"])
+            if not item:
+                raise ValueError("도구를 다시 분석해 주세요.")
+            return {
+                "answer": ai.ask(
+                    "이 지침을 예시 자료에만 적용해 결과를 보여 줘.\n지침:\n"
+                    + item["instructions"]
+                    + "\n예시: 김 대리가 금요일 오후 3시까지 견적서 회신을 부탁했다.",
+                    s.folder,
+                )
+            }
+        elif op == "tool.apply":
+            item = self.pending.get(d["token"])
+            if not item:
+                raise ValueError("도구를 다시 분석해 주세요.")
+            inventory.apply_tool(s, item)
+            self.pending.pop(d["token"], None)
+        elif op == "tool.toggle":
+            with s.db() as c:
+                c.execute(
+                    "UPDATE tools SET enabled=? WHERE id=?",
+                    (int(bool(d["enabled"])), d["id"]),
+                )
+        elif op == "tool.options":
+            with s.db() as c:
+                if not c.execute(
+                    "SELECT 1 FROM tools WHERE id=?", (d["id"],)
+                ).fetchone():
+                    raise ValueError("도구를 찾을 수 없습니다.")
+                c.execute(
+                    "INSERT OR REPLACE INTO tool_options VALUES(?,?,?,?)",
+                    (
+                        d["id"],
+                        int(bool(d.get("pet"))),
+                        int(bool(d.get("scheduled"))),
+                        int(bool(d.get("inbox"))),
+                    ),
+                )
+        elif op == "tool.rollback":
+            with s.db() as c:
+                old = c.execute(
+                    "SELECT digest,payload FROM tool_history WHERE tool_id=? ORDER BY rowid DESC LIMIT 1",
+                    (d["id"],),
+                ).fetchone()
+                if not old:
+                    raise ValueError("이전 버전이 없습니다.")
+                v = json.loads(old["payload"])
+                c.execute(
+                    "UPDATE tools SET name=?,kind=?,instructions=?,analysis=?,enabled=?,digest=?,origin=?,added=? WHERE id=?",
+                    tuple(
+                        v[k]
+                        for k in (
+                            "name",
+                            "kind",
+                            "instructions",
+                            "analysis",
+                            "enabled",
+                            "digest",
+                            "origin",
+                            "added",
+                            "id",
+                        )
+                    ),
+                )
+                c.execute(
+                    "DELETE FROM tool_history WHERE tool_id=? AND digest=?",
+                    (d["id"], old["digest"]),
+                )
+        elif op == "update.check":
+            return self.check_update()
+        elif op == "update.apply":
+            return self.apply_update()
+        elif op == "desktop":
+            if d.get("action") not in (
+                "popup",
+                "choose-folder",
+                "codex-login",
+                "install-codex",
+                "backup",
+                "restore",
+            ):
+                raise ValueError("알 수 없는 데스크톱 명령입니다.")
+            self.petter.put({"action": d["action"]})
+        elif op == "native.poll":
+            try:
+                cmd = self.petter.get_nowait()
+            except queue.Empty:
+                cmd = {}
+            settings = s.settings()
+            with s.db() as c:
+                notes = [
+                    dict(r)
+                    for r in c.execute("""SELECT r.rowid id,t.name FROM tool_runs r JOIN tools t ON t.id=r.tool_id
+                    WHERE NOT r.delivered AND t.enabled ORDER BY r.rowid LIMIT 20""")
+                ]
+            return {
+                "command": cmd,
+                "alerts": s.alerts(),
+                "notes": notes,
+                "shortcuts": [
+                    t for t in s.listing("tools") if t["enabled"] and t["pet"]
+                ],
+                "browser": settings.get("browser", "edge"),
+                "theme": settings.get("theme", "codex"),
+            }
+        elif op == "native.ack":
+            s.ack_alerts(d.get("alerts", []))
+            with s.db() as c:
+                c.executemany(
+                    "UPDATE tool_runs SET delivered=1 WHERE rowid=?",
+                    [(i,) for i in d.get("notes", [])],
+                )
+        elif op == "native.navigate":
+            self.navigation = {
+                "page": d.get("page", "home"),
+                "nonce": secrets.token_hex(8),
+            }
+        elif op == "native.backup":
+            with s.db() as c, closing(sqlite3.connect(d["path"])) as out:
+                c.backup(out)
+        elif op == "native.restore":
+            with closing(sqlite3.connect(d["path"])) as restored, s.db() as target:
+                names = {
+                    row[0]
+                    for row in restored.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table'"
+                    )
+                }
+                if (
+                    not {
+                        "settings",
+                        "tasks",
+                        "inbox",
+                        "messages",
+                        "tools",
+                        "tool_history",
+                    }
+                    <= names
+                    or restored.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+                ):
+                    raise ValueError("정상적인 업무 비서 백업이 아닙니다.")
+                restored.backup(target)
+            s.set("search_folder", "")
+        else:
+            raise ValueError("지원하지 않는 요청입니다.")
+        return {"ok": True}
+
+
+def run():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", required=True)
+    ap.add_argument("--ready", required=True)
+    ap.add_argument("--port", type=int, default=0)
+    ap.add_argument("--no-background", action="store_true")
+    args = ap.parse_args()
+    app = App(args.data)
+    token = os.environ["SUPPORTER_TOKEN"]
+    native = os.environ.get("SUPPORTER_NATIVE") or secrets.token_urlsafe(32)
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, status, body, typ="application/json; charset=utf-8"):
+            if isinstance(body, dict):
+                body = json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", typ)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            )
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def host_ok(self):
+            return self.headers.get("Host") == f"127.0.0.1:{self.server.server_port}"
+
+        def do_GET(self):
+            if not self.host_ok():
+                return self.reply(403, {})
+            u = urlparse(self.path)
+            if u.path == "/oauth/callback":
+                qs = parse_qs(u.query)
+                try:
+                    app.conn.callback(qs.get("state", [""])[0], qs.get("code", [""])[0])
+                    msg = "Gmail 연결 완료. 비서 창으로 돌아가세요."
+                except ValueError as e:
+                    msg = str(e)
+                return self.reply(200, msg.encode(), "text/plain; charset=utf-8")
+            assets = {
+                "/": "index.html",
+                "/app.js": "app.js",
+                "/app.css": "app.css",
+                "/icon.svg": "icon.svg",
+            }
+            if u.path not in assets:
+                return self.reply(404, {})
+            p = HERE / "web" / assets[u.path]
+            self.reply(
+                200,
+                p.read_bytes(),
+                (mimetypes.guess_type(str(p))[0] or "text/plain") + "; charset=utf-8",
+            )
+
+        def do_POST(self):
+            is_native = hmac.compare_digest(self.headers.get("X-Native", ""), native)
+            if (
+                not self.host_ok()
+                or self.path != "/api"
+                or not hmac.compare_digest(
+                    self.headers.get("Authorization", ""), "Bearer " + token
+                )
+            ):
+                return self.reply(403, {})
+            origin = self.headers.get("Origin")
+            if origin and origin != f"http://127.0.0.1:{self.server.server_port}":
+                return self.reply(403, {})
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+                if not 0 < n < 1_700_000:
+                    return self.reply(413, {})
+                d = json.loads(self.rfile.read(n))
+                op = d.pop("op")
+                if op.startswith("native.") and not is_native:
+                    return self.reply(403, {})
+                counted = op not in ("state", "native.poll", "native.ack")
+                if counted:
+                    with app.lock:
+                        if (app.ready_update or {}).get("state") == "applying":
+                            return self.reply(
+                                409,
+                                {
+                                    "error": "업데이트를 적용하고 있습니다. 잠시 후 다시 열어 주세요."
+                                },
+                            )
+                        app.busy += 1
+                try:
+                    out = app.dispatch(op, d)
+                finally:
+                    if counted:
+                        with app.lock:
+                            app.busy -= 1
+                self.reply(200, out)
+            except (ValueError, KeyError, TypeError) as e:
+                self.reply(400, {"error": str(e)[:400]})
+            except Exception as e:
+                print("Request failed:", type(e).__name__, file=sys.stderr, flush=True)
+                self.reply(
+                    500,
+                    {
+                        "error": "작업을 완료하지 못했습니다. 연결 상태와 입력을 확인해 주세요."
+                    },
+                )
+
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    app.conn.port = server.server_port
+    ready = Path(args.ready)
+    tmp = ready.with_suffix(".tmp")
+    tmp.write_text(str(server.server_port))
+    os.replace(tmp, ready)
+    if not args.no_background:
+        threading.Thread(target=app.background, daemon=True).start()
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    run()

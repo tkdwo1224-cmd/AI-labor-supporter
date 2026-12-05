@@ -1,0 +1,55 @@
+name: Windows build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: python -m unittest discover -s tests -v
+      - run: ./scripts/build.ps1
+      - name: Installed runtime smoke test
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'assistant-smoke'
+          $run = Start-Process -FilePath './dist/AI-Labor-Supporter-Setup.exe' -ArgumentList @('--self-test', ('"' + $dir + '"')) -Wait -PassThru
+          if ($run.ExitCode -ne 0 -or !(Test-Path (Join-Path $dir 'smoke-ok.txt'))) { throw 'Installer smoke test failed' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: dist
+      - name: Sign and publish
+        shell: pwsh
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'v' + (Get-Content -Raw VERSION).Trim()
+          if ($tag -ne $env:GITHUB_REF_NAME) { throw 'Tag and VERSION differ' }
+          if (-not $env:RELEASE_SIGNING_KEY) {
+            Write-Output 'Local signing is active. Publish the signed installer and manifest from the release workstation.'
+            return
+          }
+          ./scripts/sign.ps1 -Directory dist
+          gh release create $tag ./dist/AI-Labor-Supporter-Setup.exe ./dist/release.json ./dist/release.sig --verify-tag --generate-notes

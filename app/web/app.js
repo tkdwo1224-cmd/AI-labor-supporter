@@ -1,0 +1,715 @@
+"use strict";
+const $ = (q) => document.querySelector(q);
+const E = (s) =>
+  String(s ?? "").replace(
+    /[&<>"']/g,
+    (c) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[
+        c
+      ],
+  );
+const paths = {
+  home: "M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3z",
+  calendar: "M4 5h16v16H4z M8 3v4m8-4v4M4 10h16m-11 5 2 2 4-5",
+  inbox: "m3 6 18 0v13H3z M3 7l9 7 9-7",
+  chat: "M4 4h16v13H9l-5 4z",
+  search: "M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
+  tools: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  settings: "M4 7h16M4 17h16M9 4v6m6 4v6",
+  plus: "M12 5v14M5 12h14",
+  edit: "m5 16 10-10 3 3L8 19l-4 1z",
+  x: "m6 6 12 12M18 6 6 18",
+  chev: "m9 6 6 6-6 6",
+  tool: "m8 5-6 7 6 7m8-14 6 7-6 7",
+};
+const icon = (k) =>
+  `<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[k] || ""}"/></svg>`;
+const pages = {
+  home: "오늘",
+  calendar: "일정과 업무",
+  inbox: "수신함",
+  chat: "채팅",
+  search: "PC 자료 검색",
+  tools: "도구함",
+  settings: "설정",
+};
+let key =
+  new URLSearchParams(location.hash.slice(1)).get("key") ||
+  sessionStorage.getItem("key") ||
+  "";
+if (key) {
+  sessionStorage.setItem("key", key);
+  history.replaceState(null, "", location.pathname);
+}
+let data,
+  view = "home",
+  tab = "전체",
+  searchResults = null,
+  lastAction = null,
+  selectedTool = "",
+  working = false,
+  chatPending = "",
+  staged = null;
+let previousState = "",
+  formDirty = false,
+  toastTimer = 0,
+  lastTheme = "";
+const requestedPage = new URLSearchParams(location.search).get("page");
+if (Object.hasOwn(pages, requestedPage)) view = requestedPage;
+selectedTool = new URLSearchParams(location.search).get("tool") || "";
+let lastNavigation = null;
+const today = () => new Date().toLocaleDateString("sv-SE");
+const relativeDate = (d) =>
+  d?.length === 10
+    ? d + " · 시간 미정"
+    : d
+      ? new Date(d).toLocaleString("ko-KR", {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        })
+      : "기한 미정";
+const btn = (action, text, cls = "secondary", id = "") =>
+  `<button type="button" class="${cls}" data-act="${action}" data-id="${E(id)}">${text}</button>`;
+const empty = (s) => `<div class="empty">${E(s)}</div>`;
+async function api(op, body = {}) {
+  const r = await fetch("/api", {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer " + key,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ ...body, op }),
+  });
+  if (r.status === 403) throw Error("펫에서 비서 창을 다시 열어 주세요.");
+  const j = await r.json();
+  if (!r.ok) throw Error(j.error || "요청을 완료하지 못했습니다.");
+  return j;
+}
+function toast(s) {
+  $("#toast").textContent = s;
+  $("#toast").classList.add("visible");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("#toast").classList.remove("visible"), 3900);
+}
+function errorMsg(e) {
+  const target = $("#dialog[open] .feedback");
+  if (target) target.textContent = e.message;
+  else toast(e.message);
+}
+function dialog(title, html) {
+  const d = $("#dialog");
+  $("#dialog-content").innerHTML =
+    `<div class="dlghead"><h2>${E(title)}</h2><button class="iconbtn" data-act="close" aria-label="닫기">${icon("x")}</button></div>${html}<p class="err feedback space" role="status"></p>`;
+  if (!d.open) d.showModal();
+}
+function closeDialog() {
+  $("#dialog").close();
+}
+async function refresh(force = true) {
+  const latest = await api("state");
+  const serial = JSON.stringify(latest);
+  data = latest;
+  const jump = latest.navigation || {};
+  if (lastNavigation !== null && jump.nonce && jump.nonce !== lastNavigation) {
+    const dest = new URLSearchParams("page=" + jump.page);
+    if (Object.hasOwn(pages, dest.get("page"))) {
+      selectedTool = dest.get("tool") || "";
+      navigate(dest.get("page"));
+    }
+  }
+  lastNavigation = jump.nonce || "";
+  if (!force && view === "settings" && !formDirty && !$("#dialog").open) {
+    const folder = document.querySelector('[name="search_folder"]');
+    if (folder) folder.value = latest.settings.search_folder || "";
+  }
+  if (force || previousState !== serial) {
+    previousState = serial;
+    if (
+      force ||
+      (!working &&
+        !formDirty &&
+        !$("#dialog").open &&
+        !["search", "settings", "chat"].includes(view))
+    )
+      render();
+  }
+}
+function navigate(id) {
+  view = id;
+  formDirty = false;
+  tab = "전체";
+  render();
+  window.scrollTo(0, 0);
+}
+function heading(title, actions = "") {
+  return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
+}
+function taskList(rows) {
+  return rows.length
+    ? `<div class="list">${rows.map((t) => `<div class="item"><button class="check ${t.status === "done" ? "done" : ""}" data-act="complete" data-id="${E(t.id)}" aria-label="${t.status === "done" ? "다시 열기" : "완료"}"></button><div class="grow"><strong class="${t.status === "done" ? "done-title" : ""}">${E(t.title)}</strong><small>${E(relativeDate(t.due))}${t.status === "waiting" ? " · 회신 대기" : ""}</small></div><button class="iconbtn" data-act="edit" data-id="${E(t.id)}" aria-label="일정 수정">${icon("edit")}</button></div>`).join("")}</div>`
+    : empty("표시할 업무가 없습니다.");
+}
+function serviceList() {
+  return ["Gmail", "네이버", "Notion"]
+    .map((s) => {
+      const sync = data.settings["sync_" + s] || {};
+      return `<div class="service ${data.connections[s] && !sync.error ? "on" : ""}"><div class="grow">${E(s)}</div><small>${E(sync.error ? "확인 필요" : sync.at ? relativeDate(sync.at) : data.connections[s] ? "연결됨" : "미연결")}</small></div>`;
+    })
+    .join("");
+}
+function home() {
+  const open = data.tasks.filter((t) => t.status !== "done"),
+    day = today(),
+    due = open.filter((t) => t.due && t.due.slice(0, 10) <= day),
+    waiting = open.filter((t) => t.status === "waiting");
+  return `<p class="eyebrow">${new Date().toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</p>${heading("오늘", btn("new", icon("plus") + " 일정 추가", "primary"))}<div class="focus"><img class="peticon" src="/icon.svg" alt=""><div><strong>${due.length ? "오늘 챙길 업무 " + due.length + "건" : "오늘 챙길 업무가 없습니다"}</strong><p>${open.length ? "진행 중 " + open.length + "건 · 회신 대기 " + waiting.length + "건" : "일정을 추가하거나 수신함에서 할 일을 가져오세요."}</p></div></div><div class="splitgrid"><section class="card"><div class="sectionhead first"><h2>오늘과 지난 일정</h2><span class="stat">${due.length}</span></div>${taskList(due.slice(0, 8))}</section><section class="card"><h2>연결 상태</h2>${serviceList()}<div class="space">${btn("settings", "연동 설정")}</div></section></div><div class="sectionhead"><h2>다음 일정</h2>${btn("calendar", "전체 보기", "iconbtn")}</div>${taskList(open.filter((t) => t.due && t.due.slice(0, 10) > day).slice(0, 4))}`;
+}
+function calendar() {
+  const day = today(),
+    end = new Date();
+  end.setDate(end.getDate() + 6);
+  const vals = {
+    전체: () => true,
+    오늘: (t) => t.due.slice(0, 10) === day,
+    "7일": (t) =>
+      t.due.slice(0, 10) >= day &&
+      t.due.slice(0, 10) <= end.toLocaleDateString("sv-SE"),
+    "회신 대기": (t) => t.status === "waiting",
+    완료: (t) => t.status === "done",
+  };
+  return (
+    heading("일정과 업무", btn("new", icon("plus") + " 일정 추가", "primary")) +
+    `<div class="tabs">${Object.keys(vals)
+      .map((k) => btn("tab", k, k === tab ? "selected" : "", k))
+      .join("")}</div>` +
+    taskList(data.tasks.filter(vals[tab] || vals["전체"]))
+  );
+}
+function inbox() {
+  return (
+    heading("수신함") +
+    `<div class="actions">${["Gmail", "네이버", "Notion"].map((x) => btn(data.connections[x] ? "sync" : "connect", E(x) + (data.connections[x] ? " 가져오기" : " 연결"), "secondary", x)).join("")}</div><div class="sectionhead"><h2>최근 자료</h2><span class="stat">${data.inbox.length}</span></div>` +
+    (data.inbox.length
+      ? data.inbox
+          .map(
+            (x) =>
+              `<div class="item"><span class="pill">${E(x.provider)}</span><div class="grow"><strong>${E(x.title)}</strong><small>${E(x.summary || relativeDate(x.updated))}</small></div>${btn("item", "열기", "secondary", x.id)}</div>`,
+          )
+          .join("")
+      : empty("계정을 연결하고 자료를 가져오세요."))
+  );
+}
+function chat() {
+  const list = data.messages
+    .map(
+      (m) =>
+        `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${E(m.body)}</div>`,
+    )
+    .join("");
+  return (
+    heading("채팅") +
+    `<label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
+      .filter((t) => t.enabled)
+      .map(
+        (t) =>
+          `<option value="${E(t.id)}" ${selectedTool === t.id ? "selected" : ""}>${E(t.name)}</option>`,
+      )
+      .join("")}</select></label>` +
+    (list || empty("일정에 대해 묻거나 사용할 도구를 선택해 보세요.")) +
+    (chatPending
+      ? `<div class="msg user">${E(chatPending)}</div><p class="muted">답변을 작성하고 있습니다…</p>`
+      : "") +
+    (lastAction
+      ? btn(
+          "chat-action",
+          lastAction.action === "search"
+            ? "PC에서 검색 결과 보기"
+            : "일정 변경 검토",
+          "primary",
+        )
+      : "")
+  );
+}
+function search() {
+  return (
+    heading("PC 자료 검색") +
+    `<form id="searchform" class="row"><input name="term" required placeholder="파일명 또는 검색어" aria-label="검색어"><button class="primary">검색</button></form><p class="muted small space">${E(data.settings.search_folder || "설정에서 검색 폴더를 지정해 주세요.")}</p>` +
+    (searchResults
+      ? `<div class="sectionhead"><h2>검색 결과</h2><span class="stat">${searchResults.files.length}</span></div>` +
+        (searchResults.files
+          .map(
+            (f) =>
+              `<div class="item"><div class="grow"><strong>${E(f.name)}</strong><small>${E(f.path)}</small>${f.snippet ? `<small>${E(f.snippet)}</small>` : ""}</div>${btn("open-file", "열기", "secondary", f.path)}</div>`,
+          )
+          .join("") || empty("일치하는 자료가 없습니다.")) +
+        (searchResults.limited
+          ? empty(
+              "검색 범위 제한에 도달했습니다. 더 구체적인 폴더를 선택해 주세요.",
+            )
+          : "")
+      : "")
+  );
+}
+function toolsPage() {
+  return (
+    heading("도구함") +
+    `<div id="drop" class="drop">${icon("tools")}<h3>Agent 또는 Skill 끌어다 놓기</h3><p class="muted">SKILL.md 폴더, Agent TOML, ZIP 또는 GitHub 링크</p><div class="actions">${btn("pick", "파일 선택")}${btn("pick-folder", "폴더 선택")}${btn("tool-url", "GitHub 링크")}</div><input type="file" id="toolfile" multiple hidden><input type="file" id="toolfolder" webkitdirectory multiple hidden></div><div class="sectionhead"><h2>내 도구</h2><span class="stat">${data.tools.length}</span></div>` +
+    (data.tools.length
+      ? data.tools
+          .map(
+            (t) =>
+              `<article class="card space"><div class="sectionhead"><h2>${E(t.name)}</h2><span class="pill">${E(t.kind)}</span></div><p class="note">${E(t.analysis)}</p><div class="actions space">${t.enabled ? btn("use-tool", "채팅에서 사용", "primary", t.id) : ""}${btn("tool-options", "사용 범위", "secondary", t.id) + btn("toggle", t.enabled ? "끄기" : "켜기", "secondary", t.id)}${btn("rollback", "이전 버전", "secondary", t.id)}</div></article>`,
+          )
+          .join("")
+      : empty("적용한 도구가 없습니다."))
+  );
+}
+function settings() {
+  const s = data.settings;
+  return (
+    heading("설정") +
+    `<div class="settings"><section class="card"><h2>비서 화면</h2><form class="stack" id="prefs"><div class="pair"><label>팝업 브라우저<select name="browser">${opts(
+      [
+        ["edge", "Microsoft Edge"],
+        ["chrome", "Google Chrome"],
+      ],
+      s.browser || "edge",
+    )}</select></label><label>테마<select name="theme">${opts(
+      [
+        ["codex", "Codex 라이트"],
+        ["dark", "Codex 다크"],
+      ],
+      s.theme || "codex",
+    )}</select></label></div><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
+      [
+        ["Codex", "Codex CLI"],
+        ["Claude", "Claude API"],
+      ],
+      s.engine || "Codex",
+    )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section>
+<section class="card"><h2>계정과 연동</h2>${["Gmail", "네이버", "Notion", "Claude"].map((x) => `<div class="item"><div class="grow"><strong>${x}</strong><small>${data.connections[x] ? "연결 정보 저장됨" : "미연결"} ${E((s["sync_" + x] || {}).error || "")}</small></div>${btn("connect", "연결 설정", "secondary", x)}</div>`).join("")}<div class="item"><div class="grow"><strong>Codex CLI</strong><small>${data.codex ? "설치됨" : "설치 필요"}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "로그인" : "설치")}</div></section>
+<section class="card"><h2>업데이트와 백업</h2><p class="muted">현재 버전 ${E(data.version)} · ${E(data.update.message || "GitHub 정식 배포 채널")}</p><div class="actions space">${btn("update", "업데이트 확인")}${btn("backup", "암호화 백업")}${btn("restore", "백업 복원")}</div></section></div>`
+  );
+}
+function opts(pairs, v) {
+  return pairs
+    .map(
+      ([k, s]) =>
+        `<option value="${E(k)}" ${k === v ? "selected" : ""}>${E(s)}</option>`,
+    )
+    .join("");
+}
+function render() {
+  if (!data) return;
+  document.documentElement.dataset.theme = data.settings.theme || "codex";
+  $("#rail").innerHTML = Object.entries(pages)
+    .map(
+      ([k, s]) =>
+        (k === "tools" ? '<span class="split"></span>' : "") +
+        `<button title="${s}" aria-label="${s}" aria-current="${k === view ? "page" : "false"}" class="${k === view ? "active" : ""} ${k === "settings" ? "bottom" : ""}" data-act="nav" data-id="${k}">${icon(k)}</button>`,
+    )
+    .join("");
+  $("#local").textContent = "내 PC  ·  v" + data.version;
+  $("#page").innerHTML = {
+    home,
+    calendar,
+    inbox,
+    chat,
+    search,
+    tools: toolsPage,
+    settings,
+  }[view]();
+  const input = $("#ask");
+  const draft = input ? input.value : "";
+  $("#composer").innerHTML = ["home", "chat"].includes(view)
+    ? `<form id="askform" class="composer"><span>${icon("chat")}</span><input id="ask" aria-label="메시지" placeholder="비서에게 물어보세요" autocomplete="off" value="${E(draft)}"><button class="send" aria-label="보내기" ${chatPending ? "disabled" : ""}>↑</button></form>`
+    : "";
+  bindDrop();
+}
+function taskDialog(t = {}) {
+  dialog(
+    t.id ? "업무 수정" : "일정 추가",
+    `<form id="taskform" class="stack"><input type="hidden" name="id" value="${E(t.id || "")}"><input type="hidden" name="source" value="${E(t.source || "")}"><label>업무 제목<input name="title" maxlength="240" required autofocus value="${E(t.title || "")}"></label><div class="pair"><label>기한<input type="${(t.due || "").length === 10 ? "date" : "datetime-local"}" name="due" value="${E((t.due || "").slice(0, 16))}"></label><label>다음 알림<input type="datetime-local" name="remind" value="${E((t.remind || "").slice(0, 16))}"></label></div><label class="inline"><input type="checkbox" id="dayonly" ${(t.due || "").length === 10 ? "checked" : ""}>기한의 시간 미정</label><label>상태<select name="status">${opts(
+      [
+        ["open", "진행 중"],
+        ["waiting", "회신 대기"],
+        ["done", "완료"],
+      ],
+      t.status || "open",
+    )}</select></label><label>메모<textarea rows="3" name="note">${E(t.note || "")}</textarea></label><div class="actions"><button class="primary">저장</button>${t.id ? btn("snooze", "1시간 미루기", "secondary", t.id) + btn("ask-delete", "삭제", "danger", t.id) : ""}</div></form>`,
+  );
+}
+const creds = {
+  Gmail: [
+    ["client_id", "데스크톱 OAuth 클라이언트 ID"],
+    ["client_secret", "클라이언트 보안 비밀"],
+  ],
+  네이버: [
+    ["naver_user", "네이버 메일 주소"],
+    ["naver_password", "IMAP 애플리케이션 비밀번호"],
+  ],
+  Notion: [
+    ["notion_key", "연결 토큰"],
+    ["notion_id", "페이지 URL 또는 데이터 소스 ID"],
+  ],
+  Claude: [
+    ["claude_key", "Anthropic API 키"],
+    ["claude_model", "사용 가능한 모델 ID"],
+  ],
+};
+function connect(s) {
+  dialog(
+    s + " 연결",
+    `<form id="credform" class="stack"><input type="hidden" name="service" value="${E(s)}">${creds[s].map(([k, l]) => `<label>${l}<input autocomplete="off" type="${/key|secret|password/.test(k) ? "password" : "text"}" name="${k}"></label>`).join("")}${s === "Notion" ? '<label>종류<select name="notion_type"><option value="page">페이지</option><option value="data_source">데이터 소스</option></select></label>' : ""}<p class="muted small">연결 정보는 이 Windows 사용자 계정으로 암호화해 보관합니다.</p><button class="primary">${s === "Gmail" ? "Google 로그인 준비" : "저장"}</button></form>`,
+  );
+}
+function toolAnalysis(item) {
+  staged = item;
+  dialog(
+    "도구 분석",
+    `<p class="pill">${E(item.kind)}</p><h3 class="space">${E(item.name)}</h3><p class="note">${E(item.analysis)}</p><p class="muted small space">${item.ai_reviewed ? "Codex 분석 완료" : "파일 구조 분석 완료"} · ${E(item.origin)}</p>${item.blocked.length ? `<p class="err">외부 실행 구성 요소: ${E(item.blocked.join(", "))}</p>` : `<p class="small space">채팅에서 사용합니다. 외부 프로그램을 실행하지 않습니다.</p><div class="actions space">${btn("tool-apply", "비서에 적용", "primary")}${btn("tool-preview", "예시로 체험")}</div>`}<p id="preview" class="note space"></p>`,
+  );
+}
+async function analyze(files, url = "") {
+  dialog(
+    "도구 가져오기",
+    '<p class="muted">정의 파일을 확인하고 있습니다…</p>',
+  );
+  const item = await api("tool.analyze", { files, url, ai: false });
+  if (!data.codex) {
+    toolAnalysis(item);
+    return;
+  }
+  dialog(
+    "도구 AI 분석",
+    '<p class="muted">Codex가 용도와 필요한 자료를 분석하고 있습니다…</p>',
+  );
+  try {
+    const reviewed = await api("tool.review", { token: item.token });
+    if ($("#dialog").open) toolAnalysis(reviewed);
+  } catch (e) {
+    if ($("#dialog").open) {
+      toolAnalysis(item);
+      errorMsg(e);
+    }
+  }
+}
+async function importFiles(files) {
+  if (files.length > 120 || files.reduce((n, f) => n + f.size, 0) > 750000)
+    throw Error("750KB 이하의 도구 하나를 선택해 주세요.");
+  const entries = await Promise.all(
+    files.map(async (f) => {
+      const bytes = new Uint8Array(await f.arrayBuffer());
+      let raw = "";
+      for (const byte of bytes) raw += String.fromCharCode(byte);
+      return {
+        name: f.packagePath || f.webkitRelativePath || f.name,
+        data: btoa(raw),
+      };
+    }),
+  );
+  await analyze(entries);
+}
+async function folderFiles(entry) {
+  if (entry.isFile) {
+    const f = await new Promise((ok, no) => entry.file(ok, no));
+    f.packagePath = entry.fullPath.replace(/^\/+/, "");
+    return [f];
+  }
+  const read = entry.createReader();
+  let all = [];
+  while (true) {
+    const chunk = await new Promise((ok, no) => read.readEntries(ok, no));
+    if (!chunk.length) break;
+    all.push(...chunk);
+    if (all.length > 120) throw Error("하나의 도구 폴더를 지정하세요.");
+  }
+  return (await Promise.all(all.map(folderFiles))).flat();
+}
+function bindDrop() {
+  const z = $("#drop");
+  if (!z) return;
+  z.ondragover = (e) => {
+    e.preventDefault();
+    z.classList.add("over");
+  };
+  z.ondragleave = () => z.classList.remove("over");
+  z.ondrop = async (e) => {
+    e.preventDefault();
+    z.classList.remove("over");
+    try {
+      const url =
+        e.dataTransfer.getData("text/uri-list") ||
+        e.dataTransfer.getData("text/plain");
+      if (url.startsWith("https://github.com/"))
+        return await analyze([], url.trim());
+      const entries = [...e.dataTransfer.items]
+        .map((i) => i.webkitGetAsEntry?.())
+        .filter(Boolean);
+      const files = entries.length
+        ? (await Promise.all(entries.map(folderFiles))).flat()
+        : [...e.dataTransfer.files];
+      await importFiles(files);
+    } catch (err) {
+      errorMsg(err);
+    }
+  };
+}
+async function showItem(id) {
+  const r = await api("item.get", { id });
+  const origin =
+    /^https:\/\/(mail\.google\.com|mail\.naver\.com|(?:www\.)?notion\.so)\//.test(
+      r.origin || "",
+    )
+      ? `<a href="${E(r.origin)}" target="_blank" rel="noreferrer">원문 열기</a>`
+      : "";
+  dialog(
+    r.title || "자료",
+    `<div class="actions"><span class="pill">${E(r.provider)}</span>${origin}</div><p class="note space">${E(r.summary || r.body?.slice(0, 3000))}</p><div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}</div>`,
+  );
+}
+function localISO(d) {
+  return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+document.addEventListener("click", async (ev) => {
+  const b = ev.target.closest("[data-act]");
+  if (!b) return;
+  const a = b.dataset.act,
+    id = b.dataset.id,
+    t = data?.tasks.find((x) => x.id === id);
+  b.disabled = true;
+  try {
+    if (a === "nav") navigate(id);
+    else if (a === "close") closeDialog();
+    else if (["settings", "calendar"].includes(a)) navigate(a);
+    else if (a === "new") taskDialog();
+    else if (a === "edit") taskDialog(t);
+    else if (a === "tab") {
+      tab = id;
+      render();
+    } else if (a === "complete") {
+      await api("task.save", {
+        ...t,
+        status: t.status === "done" ? "open" : "done",
+      });
+      await refresh();
+    } else if (a === "snooze") {
+      await api("task.save", {
+        ...t,
+        remind: localISO(new Date(Date.now() + 3600000)),
+      });
+      closeDialog();
+      await refresh();
+      toast("1시간 뒤 다시 알려드립니다.");
+    } else if (a === "ask-delete")
+      dialog(
+        "업무 삭제",
+        `<p>‘${E(t.title)}’ 일정을 삭제할까요?</p><div class="actions space">${btn("delete", "삭제", "danger", id)}${btn("close", "취소")}</div>`,
+      );
+    else if (a === "delete") {
+      await api("task.delete", { id });
+      closeDialog();
+      await refresh();
+    } else if (a === "connect") connect(id);
+    else if (a === "sync") {
+      toast("자료를 가져오고 있습니다.");
+      const x = await api("connection.sync", { service: id });
+      await refresh();
+      toast(x.count + "건을 확인했습니다.");
+    } else if (a === "item") await showItem(id);
+    else if (a === "summarize") {
+      b.textContent = "요약 중…";
+      await api("item.summary", { id });
+      await refresh();
+      await showItem(id);
+    } else if (a === "item-task") {
+      const x = await api("item.get", { id });
+      const s = JSON.parse(x.suggestion || "{}");
+      const old = data.tasks.find((t) => t.source === id) || {};
+      taskDialog({
+        ...old,
+        title: s.title || old.title || x.title,
+        due: s.due || old.due,
+        source: id,
+        note: x.summary || old.note || "",
+      });
+    } else if (a === "open-file") await api("file.open", { path: id });
+    else if (a === "pick") $("#toolfile").click();
+    else if (a === "pick-folder") $("#toolfolder").click();
+    else if (a === "tool-url")
+      dialog(
+        "GitHub에서 가져오기",
+        '<form class="stack" id="urlform"><label>공개 파일 또는 도구 폴더 URL<input type="url" required name="url" autofocus></label><button class="primary">분석</button></form>',
+      );
+    else if (a === "tool-preview") {
+      const r = await api("tool.preview", { token: staged.token });
+      $("#preview").textContent = r.answer;
+    } else if (a === "tool-apply") {
+      await api("tool.apply", { token: staged.token });
+      closeDialog();
+      await refresh();
+      toast("도구를 적용했습니다.");
+    } else if (a === "tool-options") {
+      const tool = data.tools.find((v) => v.id === id);
+      dialog(
+        "도구 사용 범위",
+        `<form id="toolopts" class="stack"><input type="hidden" name="id" value="${E(id)}"><strong>${E(tool.name)}</strong><label class="inline"><input type="checkbox" name="pet" ${tool.pet ? "checked" : ""}>펫 메뉴에 바로가기 추가</label><label class="inline"><input type="checkbox" name="scheduled" ${tool.scheduled ? "checked" : ""}>일정 시작 15분 전 준비 자료 작성</label><label class="inline"><input type="checkbox" name="inbox" ${tool.inbox ? "checked" : ""}>최근 메일·Notion 요약 8건까지 AI에 전달</label><button class="primary">저장</button></form>`,
+      );
+    } else if (a === "use-tool") {
+      selectedTool = id;
+      navigate("chat");
+      $("#ask").focus();
+    } else if (a === "toggle") {
+      await api("tool.toggle", {
+        id,
+        enabled: !data.tools.find((t) => t.id === id).enabled,
+      });
+      await refresh();
+    } else if (a === "rollback") {
+      await api("tool.rollback", { id });
+      await refresh();
+    } else if (a === "chat-action") {
+      const v = lastAction;
+      lastAction = null;
+      if (v.action === "search") {
+        searchResults = await api("search", { q: v.query });
+        navigate("search");
+        $("#searchform input").value = v.query;
+        return;
+      }
+      const orig = data.tasks.find((t) => t.id === v.id);
+      if (v.action === "delete" && orig) {
+        dialog(
+          "일정 삭제 검토",
+          `<p>${E(orig.title)}</p>${btn("delete", "삭제", "danger", v.id)}`,
+        );
+      } else if (v.action === "update" && !orig) {
+        toast("변경할 일정을 찾지 못했습니다.");
+      } else
+        taskDialog({
+          ...orig,
+          title: v.title || orig?.title || "",
+          due: v.due || orig?.due || "",
+        });
+    } else if (a === "update") {
+      const x = await api("update.check");
+      await refresh();
+      toast(x.message || "확인 완료");
+    } else if (
+      [
+        "choose-folder",
+        "popup",
+        "backup",
+        "restore",
+        "codex-login",
+        "install-codex",
+      ].includes(a)
+    ) {
+      await api("desktop", { action: a });
+      toast("데스크톱 비서에 요청했습니다.");
+    }
+  } catch (e) {
+    errorMsg(e);
+  } finally {
+    b.disabled = false;
+  }
+});
+document.addEventListener("change", async (e) => {
+  if (e.target.id === "dayonly") {
+    const field = document.querySelector("#taskform [name=due]"),
+      old = field.value;
+    field.type = e.target.checked ? "date" : "datetime-local";
+    field.value = e.target.checked ? old.slice(0, 10) : "";
+  }
+  if (e.target.id === "chat-tool") selectedTool = e.target.value;
+  if (["toolfile", "toolfolder"].includes(e.target.id)) {
+    try {
+      await importFiles([...e.target.files]);
+    } catch (err) {
+      errorMsg(err);
+    }
+  }
+});
+document.addEventListener("input", (e) => {
+  if (e.target.closest("#prefs,#searchform,#askform")) formDirty = true;
+});
+document.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const f = e.target,
+    d = Object.fromEntries(new FormData(f)),
+    b = f.querySelector("button[type=submit],button:not([type])");
+  if (b) b.disabled = true;
+  working = true;
+  try {
+    if (f.getAttribute("id") === "taskform") {
+      if (!d.id) delete d.id;
+      await api("task.save", d);
+      closeDialog();
+      await refresh();
+      toast("저장했습니다.");
+    }
+    if (f.getAttribute("id") === "toolopts") {
+      await api("tool.options", {
+        id: d.id,
+        pet: f.pet.checked,
+        scheduled: f.scheduled.checked,
+        inbox: f.inbox.checked,
+      });
+      closeDialog();
+      await refresh();
+    }
+    if (f.getAttribute("id") === "prefs") {
+      await api("settings", { ...d, file_contents: f.file_contents.checked });
+      formDirty = false;
+      await refresh();
+      toast("설정을 저장했습니다.");
+    }
+    if (f.getAttribute("id") === "credform") {
+      const r = await api("connection.save", d);
+      await refresh();
+      if (r.url)
+        dialog(
+          "Gmail 연결",
+          `<a class="primary" href="${E(r.url)}" target="_blank" rel="noreferrer">Google 계정으로 연결</a>`,
+        );
+      else {
+        closeDialog();
+        toast("연결 정보를 저장했습니다.");
+      }
+    }
+    if (f.getAttribute("id") === "urlform") await analyze([], d.url.trim());
+    if (f.getAttribute("id") === "searchform") {
+      searchResults = await api("search", { q: d.term });
+      render();
+      $("#searchform input").value = d.term;
+    }
+    if (f.getAttribute("id") === "askform") {
+      const input = $("#ask"),
+        text = input.value.trim();
+      if (!text || chatPending) return;
+      input.value = "";
+      chatPending = text;
+      lastAction = null;
+      navigate("chat");
+      try {
+        const result = await api("chat", { text, tool: selectedTool });
+        lastAction = result.action || null;
+      } finally {
+        chatPending = "";
+        await refresh();
+      }
+      window.scrollTo(0, document.body.scrollHeight);
+    }
+  } catch (err) {
+    errorMsg(err);
+  } finally {
+    working = false;
+    if (b) b.disabled = false;
+  }
+});
+refresh().catch((e) => {
+  $("#page").textContent = e.message;
+});
+setInterval(() => refresh(false).catch(() => {}), 5000);

@@ -114,6 +114,43 @@ class DirectConnectionTests(unittest.TestCase):
         self.assertEqual(request.call_args_list[0].args[0], f"https://api.notion.com/v1/pages/{page_id}")
         self.assertTrue(self.conn.status()["Notion"])
 
+    def test_notion_authenticated_account_survives_empty_search_and_restart(self):
+        profile = {"type": "bot", "id": "bot-id", "name": "하루 비서", "bot": {"workspace_name": "테스트"}}
+        with patch("connections.request_json", return_value=profile) as request:
+            account = self.conn.notion_authenticate("fixture-token")
+        request.assert_called_once_with("https://api.notion.com/v1/users/me", self.conn.notion_headers("fixture-token"))
+        reopened = Connections(self.store)
+        self.assertEqual(reopened.notion_state()["account"], account)
+        self.assertNotIn("fixture-token", str(reopened.notion_state()))
+        with patch("connections.request_json", return_value={"results": [], "has_more": False}):
+            self.assertEqual(reopened.notion_pages("", ref=account["ref"])["pages"], [])
+        self.assertFalse(reopened.configured()["Notion"])
+        page_id = "a" * 32
+        with patch("connections.request_json", side_effect=[{"id": page_id}, {"results": []}]):
+            self.assertEqual(reopened.setup({"service":"Notion","notion_ref":account["ref"],"notion_id":page_id,"notion_type":"page"})["count"], 1)
+        self.assertTrue(reopened.status()["Notion"])
+
+    def test_notion_failed_auth_and_failed_replacement_preserve_working_target(self):
+        self.conn.vault.update(notion_key="working-token", notion_id="a" * 32)
+        profile = {"type":"bot","id":"test","bot":{}}
+        with patch("connections.request_json", return_value=profile):
+            old = self.conn.notion_authenticate("")
+            new = self.conn.notion_authenticate("candidate-token")
+        with patch("connections.request_json", side_effect=ValueError("Notion denied")):
+            with self.assertRaisesRegex(ValueError, "denied"):
+                self.conn.notion_authenticate("bad-token")
+            with self.assertRaisesRegex(ValueError, "denied"):
+                self.conn.setup({"service":"Notion","notion_ref":new["ref"],"notion_id":"b"*32})
+        with self.assertRaisesRegex(ValueError, "변경"):
+            self.conn.notion_pages("", ref=old["ref"])
+        self.assertEqual(self.conn.vault.read()["notion_key"], "working-token")
+        self.assertEqual(self.conn.notion_saved_key(new["ref"]), "candidate-token")
+
+    def test_unexpected_notion_response_is_not_reported_as_zero_pages(self):
+        for response in [{}, {"results":[{"object":"unknown"}]}]:
+            with patch("connections.request_json", return_value=response), self.assertRaises(ValueError):
+                self.conn.notion_pages("fixture")
+
     def test_oauth_changes_only_after_successful_exchange(self):
         self.conn.vault.update(client_id="previous", refresh_token="previous-token")
         self.conn.port = 1234

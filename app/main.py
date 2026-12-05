@@ -57,6 +57,7 @@ class App:
             "messages": self.store.listing("messages"),
             "settings": opts,
             "connections": self.conn.status(),
+            "notion": self.conn.notion_state(),
             "codex": bool(ai.find_codex()),
             "update": self.update_view(),
             "navigation": self.navigation,
@@ -317,7 +318,9 @@ class App:
         elif op == "connection.save":
             return self.conn.setup(d)
         elif op == "notion.pages":
-            return self.conn.notion_pages(str(d.get("token","")),str(d.get("query","")))
+            return self.conn.notion_pages(str(d.get("token", "")), str(d.get("query", "")), str(d.get("ref", "")))
+        elif op == "notion.authenticate":
+            return self.conn.notion_authenticate(str(d.get("token", "")))
         elif op == "connection.sync":
             return self.conn.sync(d["service"])
         elif op == "item.get":

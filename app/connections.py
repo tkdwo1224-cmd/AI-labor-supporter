@@ -100,9 +100,9 @@ def request_json(url, headers=None, data=None, form=False):
     except HTTPError as e:
         if url.startswith("https://api.notion.com/v1/"):
             guidance = {
-                401: "Notion에서 토큰을 인증하지 못했습니다. ‘하루 비서’의 API 통합 토큰을 다시 복사해 주세요.",
-                403: "Notion에서 읽기 권한을 허용하지 않았습니다. 연결의 콘텐츠 읽기 권한을 확인해 주세요.",
-                404: "Notion에서 대상을 찾을 수 없습니다. ‘하루 비서’의 콘텐츠 사용 권한에 페이지를 추가하고 공유 페이지 목록에서 다시 선택해 주세요.",
+                401: "Notion 토큰 인증 실패 (401). 연결 관리에서 현재 API 토큰을 복사해 다시 인증하세요.",
+                403: "Notion이 요청을 거부했습니다 (403). 연결 설정에서 콘텐츠 읽기 권한을 확인하세요.",
+                404: "Notion이 이 연결에 해당 대상을 표시하지 않았습니다 (404). 링크와 대상 종류를 확인하고, 같은 워크스페이스의 해당 페이지에서 ••• → 연결 → 연결 추가로 비서를 선택하세요.",
             }
             if e.code in guidance:
                 raise ValueError(guidance[e.code]) from None
@@ -167,6 +167,8 @@ class Connections:
                 k: str(d.get(k, "")).strip()
                 for k in ("notion_key", "notion_id", "notion_type")
             }
+            if d.get("notion_ref"):
+                candidate["notion_ref"] = str(d["notion_ref"])
         elif service in MAILBOXES:
             prefix = MAILBOXES[service][0]
             user = str(d.get(prefix + "_user", "")).strip()
@@ -293,6 +295,8 @@ class Connections:
             elif provider in MAILBOXES:
                 rows, cursor = self.imap_mail(provider, v)
             else:
+                if candidate is not None and "notion_ref" in candidate:
+                    candidate["notion_key"] = self.notion_saved_key(candidate.pop("notion_ref"))
                 rows = self.notion(v)
             if candidate is not None:
                 self.vault.update(**candidate)
@@ -493,16 +497,51 @@ class Connections:
     def notion_headers(token):
         if not token:
             raise ValueError("Notion에서 발급한 읽기 권한 토큰을 입력해 주세요.")
+        if not token.isascii() or any(c.isspace() for c in token) or "..." in token:
+            raise ValueError("토큰 전체를 복사해 주세요. Notion 연결 관리에서 API 토큰 오른쪽의 복사 버튼을 사용하세요.")
         return {"Authorization": "Bearer " + token, "Notion-Version": "2025-09-03"}
 
-    def notion_pages(self, token, query=""):
+    def notion_state(self):
+        v = self.vault.read()
+        return {"account": v.get("notion_account"), "has_saved": bool(v.get("notion_key"))}
+
+    def notion_saved_key(self, ref):
+        v = self.vault.read()
+        if not ref or (v.get("notion_account") or {}).get("ref") != ref:
+            raise ValueError("연결 계정이 변경되었습니다. Notion 연결 창을 다시 열어 주세요.")
+        return v["notion_account_key"]
+
+    def notion_authenticate(self, token):
+        with self.locks["Notion"]:
+            v = self.vault.read()
+            key = token.strip() or v.get("notion_account_key") or v.get("notion_key", "")
+            me = request_json("https://api.notion.com/v1/users/me", self.notion_headers(key))
+            if me.get("type") != "bot" or not me.get("id"):
+                raise ValueError("Notion에서 연결의 신원을 확인할 수 없습니다.")
+            old = v.get("notion_account") or {}
+            ref = old.get("ref") if v.get("notion_account_key") == key else None
+            account = {
+                "ref": ref or secrets.token_urlsafe(16),
+                "name": me.get("name") or "Notion 연결",
+                "workspace": (me.get("bot") or {}).get("workspace_name") or "",
+                "verified_at": now(),
+            }
+            # Keep the active sync target intact until a replacement target is readable.
+            self.vault.update(notion_account_key=key, notion_account=account)
+            return account
+
+    def notion_pages(self, token, query="", ref=""):
+        if ref:
+            token = self.notion_saved_key(ref)
         headers = self.notion_headers(token.strip())
         args = {"page_size": 100}
         if query.strip():
             args["query"] = query.strip()[:180]
         result = request_json("https://api.notion.com/v1/search", headers, args)
+        if not isinstance(result.get("results"), list):
+            raise ValueError("Notion 검색 응답에서 목록을 확인하지 못했습니다. 다시 조회해 주세요.")
         options = []
-        for obj in result.get("results", []):
+        for obj in result["results"]:
             kind = obj.get("object")
             if kind not in ("page", "data_source"):
                 continue
@@ -522,6 +561,8 @@ class Connections:
                     or "(제목 없음)",
                 }
             )
+        if result["results"] and not options:
+            raise ValueError("Notion이 검색 결과를 반환했지만 읽을 수 있는 페이지나 데이터 소스 형식이 없습니다. 페이지 링크로 직접 확인해 주세요.")
         return {"pages": options, "more": bool(result.get("has_more"))}
 
     def notion(self, v):

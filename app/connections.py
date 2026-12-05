@@ -23,6 +23,13 @@ from storage import now
 import ai
 
 
+MAILBOXES = {
+    "Gmail": ("gmail", "imap.gmail.com", "https://mail.google.com/"),
+    "네이버": ("naver", "imap.naver.com", "https://mail.naver.com/"),
+    "다음": ("daum", "imap.daum.net", "https://mail.daum.net/"),
+}
+
+
 class Blob(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
 
@@ -124,30 +131,67 @@ class Connections:
         self.store = store
         self.vault = Vault(store.folder)
         self.oauth = {}
-        self.locks = {s: threading.Lock() for s in ("Gmail", "네이버", "Notion")}
+        self.locks = {s: threading.Lock() for s in (*MAILBOXES, "Notion")}
         self.port = 0
 
     def setup(self, d):
         service = d.get("service")
-        keys = {
-            "Gmail": ("client_id", "client_secret"),
-            "네이버": ("naver_user", "naver_password"),
-            "Notion": ("notion_key", "notion_id", "notion_type"),
-            "Claude": ("claude_key", "claude_model"),
-        }
-        if service not in keys:
-            raise ValueError("알 수 없는 서비스입니다.")
-        fields = {k: str(d.get(k, "")).strip() for k in keys[service] if d.get(k)}
-        self.vault.update(**fields)
-        if service != "Gmail":
+        if service == "Claude":
+            self.vault.update(
+                **{
+                    k: str(d[k]).strip()
+                    for k in ("claude_key", "claude_model")
+                    if d.get(k)
+                }
+            )
             return {}
-        v = self.vault.read()
-        if not v.get("client_id"):
-            raise ValueError("데스크톱 OAuth 클라이언트 ID를 입력해 주세요.")
+        if service == "Gmail" and (d.get("method") == "oauth" or "client_id" in d):
+            v = {k: str(d.get(k, "")).strip() for k in ("client_id", "client_secret")}
+            if not re.fullmatch(
+                r"[A-Za-z0-9-]+\.apps\.googleusercontent\.com", v["client_id"]
+            ):
+                raise ValueError(
+                    "Google Cloud에서 발급한 데스크톱 앱 클라이언트 ID를 확인해 주세요."
+                )
+            return self.begin_oauth(v)
+        if service == "Notion":
+            candidate = {
+                k: str(d.get(k, "")).strip()
+                for k in ("notion_key", "notion_id", "notion_type")
+            }
+            if not candidate["notion_key"] or not candidate["notion_id"]:
+                raise ValueError("Notion 토큰과 연결할 페이지를 지정해 주세요.")
+        elif service in MAILBOXES:
+            prefix = MAILBOXES[service][0]
+            user = str(d.get(prefix + "_user", "")).strip()
+            password = str(d.get(prefix + "_password", "")).strip()
+            if not re.fullmatch(r"[A-Za-z0-9._+@%-]{1,254}", user) or not password:
+                raise ValueError(
+                    "메일 계정과 발급받은 앱 비밀번호를 모두 입력해 주세요."
+                )
+            candidate = {prefix + "_user": user, prefix + "_password": password}
+            if service == "Gmail":
+                password = password.replace(" ", "")
+                if "@" not in user or not re.fullmatch(r"[A-Za-z0-9]{16}", password):
+                    raise ValueError(
+                        "Gmail 주소와 Google에서 발급한 16자리 앱 비밀번호를 입력해 주세요."
+                    )
+                candidate.update(
+                    gmail_password=password,
+                    gmail_mode="imap",
+                    refresh_token="",
+                    client_id="",
+                    client_secret="",
+                )
+        else:
+            raise ValueError("알 수 없는 서비스입니다.")
+        return self.sync(service, candidate)
+
+    def begin_oauth(self, v):
         state = secrets.token_urlsafe(24)
         verifier = secrets.token_urlsafe(50)
         redir = f"http://127.0.0.1:{self.port}/oauth/callback"
-        self.oauth = {state: (verifier, redir, time.time() + 600)}
+        self.oauth = {state: (verifier, redir, time.time() + 600, v)}
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
             .decode()
@@ -174,7 +218,7 @@ class Connections:
         pending = self.oauth.pop(state, None)
         if not pending or time.time() > pending[2] or not code:
             raise ValueError("로그인 요청이 만료되었습니다.")
-        v = self.vault.read()
+        v = pending[3]
         data = {
             "code": code,
             "client_id": v["client_id"],
@@ -187,35 +231,65 @@ class Connections:
         tok = request_json("https://oauth2.googleapis.com/token", data=data, form=True)
         if not tok.get("refresh_token"):
             raise ValueError("Google에서 장기 연결 권한을 받지 못했습니다.")
-        self.vault.update(refresh_token=tok["refresh_token"])
+        self.sync(
+            "Gmail",
+            {
+                **v,
+                "refresh_token": tok["refresh_token"],
+                "gmail_mode": "oauth",
+                "gmail_password": "",
+                "gmail_user": "",
+            },
+        )
+
+    def configured(self):
+        v = self.vault.read()
+        has = {
+            service: bool(v.get(prefix + "_user") and v.get(prefix + "_password"))
+            for service, (prefix, _, _) in MAILBOXES.items()
+        }
+        has["Gmail"] = (
+            has["Gmail"]
+            if v.get("gmail_mode") == "imap"
+            else bool(v.get("refresh_token"))
+        )
+        has["Notion"] = bool(v.get("notion_key") and v.get("notion_id"))
+        has["Claude"] = bool(v.get("claude_key"))
+        return has
 
     def status(self):
-        v = self.vault.read()
+        opts = self.store.settings()
         return {
-            p: bool(v.get(k))
-            for p, k in [
-                ("Gmail", "refresh_token"),
-                ("네이버", "naver_password"),
-                ("Notion", "notion_key"),
-                ("Claude", "claude_key"),
-            ]
+            p: bool(
+                is_set
+                and (
+                    p == "Claude"
+                    or (
+                        opts.get("sync_" + p, {}).get("at")
+                        and not opts.get("sync_" + p, {}).get("error")
+                    )
+                )
+            )
+            for p, is_set in self.configured().items()
         }
 
-    def sync(self, provider):
+    def sync(self, provider, candidate=None):
         if provider not in self.locks:
             raise ValueError("연동 이름을 확인해 주세요.")
         lock = self.locks[provider]
         if not lock.acquire(blocking=False):
             raise ValueError("이미 동기화 중입니다.")
         try:
-            v = self.vault.read()
+            v = self.vault.read() if candidate is None else candidate
             cursor = None
-            if provider == "Gmail":
+            if provider == "Gmail" and v.get("gmail_mode") != "imap":
                 rows, cursor = self.gmail(v)
-            elif provider == "네이버":
-                rows, cursor = self.naver(v)
+            elif provider in MAILBOXES:
+                rows, cursor = self.imap_mail(provider, v)
             else:
                 rows = self.notion(v)
+            if candidate is not None:
+                self.vault.update(**candidate)
             self.store.record_items(rows)
             if cursor:
                 self.store.set("cursor_" + provider, cursor)
@@ -229,8 +303,11 @@ class Connections:
                 if isinstance(exc, ValueError)
                 else "연동 설정이나 계정 접근 권한을 확인해 주세요."
             )
-            old = self.store.settings().get("sync_" + provider, {})
-            self.store.set("sync_" + provider, {**old, "error": msg, "attempt": now()})
+            if candidate is None:
+                old = self.store.settings().get("sync_" + provider, {})
+                self.store.set(
+                    "sync_" + provider, {**old, "error": msg, "attempt": now()}
+                )
             raise ValueError(msg) from None
         finally:
             lock.release()
@@ -337,22 +414,31 @@ class Connections:
             )
         return rows, {"account": account, "last": cursor}
 
-    def naver(self, v):
-        if not v.get("naver_password"):
-            raise ValueError("네이버 IMAP 앱 비밀번호를 입력해 주세요.")
+    def imap_mail(self, provider, v):
+        prefix, host, origin = MAILBOXES[provider]
+        user = v.get(prefix + "_user", "")
+        password = v.get(prefix + "_password", "")
+        if not user or not password:
+            raise ValueError(provider + " 계정과 앱 비밀번호를 입력해 주세요.")
         rows = []
         with imaplib.IMAP4_SSL(
-            "imap.naver.com", 993, ssl_context=ssl.create_default_context(), timeout=20
+            host, 993, ssl_context=ssl.create_default_context(), timeout=20
         ) as box:
-            box.login(v["naver_user"], v["naver_password"])
+            try:
+                box.login(user, password)
+            except imaplib.IMAP4.error:
+                raise ValueError(
+                    provider
+                    + " 인증이 거절되었습니다. 계정, 앱 비밀번호와 IMAP 허용 설정을 확인해 주세요."
+                ) from None
             status, _ = box.select("INBOX", readonly=True)
             if status != "OK":
                 raise ValueError("받은편지함을 열 수 없습니다.")
             validity = (box.response("UIDVALIDITY")[1] or [b""])[0] or b""
             account = hashlib.sha256(
-                (v["naver_user"] + ":" + validity.decode()).encode()
+                (user + ":" + validity.decode()).encode()
             ).hexdigest()[:20]
-            saved = self.store.settings().get("cursor_네이버", {})
+            saved = self.store.settings().get("cursor_" + provider, {})
             last = int(saved.get("last", 0)) if saved.get("account") == account else 0
             status, data = box.uid(
                 "search", None, *(["UID", str(last + 1) + ":*"] if last else ["ALL"])
@@ -384,17 +470,53 @@ class Connections:
                     dt = now()
                 rows.append(
                     dict(
-                        id="naver:"
-                        + hashlib.sha256((v["naver_user"] + mid).encode()).hexdigest(),
+                        id=prefix
+                        + ":"
+                        + hashlib.sha256((user + mid).encode()).hexdigest(),
                         title=str(m.get("Subject", "(제목 없음)")),
-                        provider="네이버",
+                        provider=provider,
                         body=str(body)[:15000],
-                        origin="https://mail.naver.com/",
+                        origin=origin,
                         updated=dt,
                     )
                 )
                 last = int(uid)
         return rows, {"account": account, "last": last}
+
+    @staticmethod
+    def notion_headers(token):
+        if not token:
+            raise ValueError("Notion에서 발급한 읽기 권한 토큰을 입력해 주세요.")
+        return {"Authorization": "Bearer " + token, "Notion-Version": "2025-09-03"}
+
+    def notion_pages(self, token, query=""):
+        headers = self.notion_headers(token.strip())
+        args = {"page_size": 100}
+        if query.strip():
+            args["query"] = query.strip()[:180]
+        result = request_json("https://api.notion.com/v1/search", headers, args)
+        options = []
+        for obj in result.get("results", []):
+            kind = obj.get("object")
+            if kind not in ("page", "data_source"):
+                continue
+            title = obj.get("title") or next(
+                (
+                    v.get("title", [])
+                    for v in obj.get("properties", {}).values()
+                    if v.get("type") == "title"
+                ),
+                [],
+            )
+            options.append(
+                {
+                    "id": obj["id"],
+                    "type": kind,
+                    "title": "".join(v.get("plain_text", "") for v in title)
+                    or "(제목 없음)",
+                }
+            )
+        return {"pages": options, "more": bool(result.get("has_more"))}
 
     def notion(self, v):
         raw = v.get("notion_id", "")
@@ -407,10 +529,7 @@ class Connections:
                 "Notion 토큰과 페이지 또는 데이터 소스 ID를 확인해 주세요."
             )
         rid = ids[-1]
-        h = {
-            "Authorization": "Bearer " + v["notion_key"],
-            "Notion-Version": "2025-09-03",
-        }
+        h = self.notion_headers(v["notion_key"])
         base = "https://api.notion.com/v1/"
 
         def rich(arr):

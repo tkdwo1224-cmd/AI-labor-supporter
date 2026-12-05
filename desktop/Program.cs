@@ -24,7 +24,7 @@ static class Program
     internal static string Root, Data, Version, Installed, Token, Native, Url;
     internal static Process Server;
     internal static bool Testing, SkipStartup;
-    internal static EventWaitHandle OpenSignal;
+    internal static EventWaitHandle OpenSignal, ConnectionsSignal;
     static string runDir, previous;
     internal static string Quote(string s)
     {
@@ -225,7 +225,8 @@ static class Program
             {
                 try
                 {
-                    using (var s = EventWaitHandle.OpenExisting(@"Local\LaborSupporterOpen-" + id)) s.Set();
+                    string prefix = args.Contains("--connections") ? @"Local\LaborSupporterConnections-" : @"Local\LaborSupporterOpen-";
+                    using (var s = EventWaitHandle.OpenExisting(prefix + id)) s.Set();
                 }
                 catch
                 {
@@ -233,6 +234,7 @@ static class Program
                 return 0;
             }
             OpenSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\LaborSupporterOpen-" + id);
+            ConnectionsSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\LaborSupporterConnections-" + id);
             string currentFile = Path.Combine(Root, "current.txt");
             previous = File.Exists(currentFile) ? File.ReadAllText(currentFile).Trim() : "";
             System.Version pv;
@@ -243,7 +245,7 @@ static class Program
                 {
                     mutex.ReleaseMutex();
                     owner = false;
-                    Start(newer, args.Contains("--background") ? "--background" : "");
+                    Start(newer, args.Contains("--connections") ? "--connections" : args.Contains("--background") ? "--background" : "");
                     return 0;
                 }
             }
@@ -269,7 +271,7 @@ static class Program
                 }
                 File.WriteAllText(Path.Combine(Root, "setup-v1.ok"), "1");
             }
-            using (var pet = new Pet(!args.Contains("--background") || setup)) Application.Run(pet);
+            using (var pet = new Pet(!args.Contains("--background") || setup, args.Contains("--connections"))) Application.Run(pet);
             return 0;
         }
         catch (Exception e)
@@ -306,6 +308,8 @@ static class Program
             StopServer();
             if (OpenSignal != null)
                 OpenSignal.Dispose();
+            if (ConnectionsSignal != null)
+                ConnectionsSignal.Dispose();
             if (owner && mutex != null)
                 mutex.ReleaseMutex();
             if (mutex != null)

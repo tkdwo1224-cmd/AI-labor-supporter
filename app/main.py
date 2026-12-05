@@ -113,7 +113,7 @@ class App:
                         self.apply_update(background=True)
                 if time.monotonic() >= next_sync:
                     next_sync = time.monotonic() + 900
-                    status = self.conn.status()
+                    status = self.conn.configured()
                     for p in self.conn.locks:
                         if status.get(p):
                             with self.lock:
@@ -316,6 +316,8 @@ class App:
             os.startfile(str(file))
         elif op == "connection.save":
             return self.conn.setup(d)
+        elif op == "notion.pages":
+            return self.conn.notion_pages(str(d.get("token","")),str(d.get("query","")))
         elif op == "connection.sync":
             return self.conn.sync(d["service"])
         elif op == "item.get":

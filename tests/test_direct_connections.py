@@ -1,0 +1,120 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+from connections import Connections
+from storage import Store
+
+
+class DirectConnectionTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.store = Store(self.directory.name)
+        self.conn = Connections(self.store)
+
+    def test_three_imap_services_authenticate_and_import(self):
+        for service, prefix, host in [
+            ("Gmail", "gmail", "imap.gmail.com"),
+            ("네이버", "naver", "imap.naver.com"),
+            ("다음", "daum", "imap.daum.net"),
+        ]:
+            with (
+                self.subTest(service=service),
+                patch("connections.imaplib.IMAP4_SSL") as server,
+            ):
+                box = server.return_value.__enter__.return_value
+                box.select.return_value = "OK", [b"1"]
+                box.response.return_value = "UIDVALIDITY", [b"12"]
+                msg = b"Subject: Meeting\r\nMessage-ID: <1@example.invalid>\r\n\r\nMeeting at 2."
+                box.uid.side_effect = [("OK", [b"7"]), ("OK", [(b"1", msg)])]
+                result = self.conn.setup(
+                    {
+                        "service": service,
+                        prefix + "_user": "demo@example.invalid",
+                        prefix + "_password": "abcd efgh ijkl mnop"
+                        if prefix == "gmail"
+                        else "app-pass",
+                    }
+                )
+                self.assertEqual(server.call_args.args[:2], (host, 993))
+                box.select.assert_called_once_with("INBOX", readonly=True)
+                box.login.assert_called_once_with(
+                    "demo@example.invalid",
+                    "abcdefghijklmnop" if prefix == "gmail" else "app-pass",
+                )
+                self.assertEqual(result["count"], 1)
+                self.assertTrue(self.conn.status()[service])
+        self.assertEqual(
+            {x["provider"] for x in self.store.listing("inbox")},
+            {"Gmail", "네이버", "다음"},
+        )
+
+    def test_failed_replacement_retains_previous_credentials(self):
+        self.conn.vault.update(daum_user="existing", daum_password="saved")
+        self.assertFalse(self.conn.status()["다음"])
+        with patch.object(self.conn, "imap_mail", side_effect=ValueError("인증 거절")):
+            with self.assertRaisesRegex(ValueError, "인증 거절"):
+                self.conn.setup(
+                    {"service": "다음", "daum_user": "new", "daum_password": "new-pass"}
+                )
+        self.assertEqual(self.conn.vault.read()["daum_user"], "existing")
+        self.assertFalse(self.conn.status()["다음"])
+
+    def test_notion_picker_and_confirmation(self):
+        result = {
+            "results": [
+                {
+                    "id": "abc",
+                    "object": "page",
+                    "properties": {
+                        "n": {"type": "title", "title": [{"plain_text": "회의록"}]}
+                    },
+                },
+                {
+                    "id": "def",
+                    "object": "data_source",
+                    "title": [{"plain_text": "업무"}],
+                },
+            ]
+        }
+        with patch("connections.request_json", return_value=result):
+            pages = self.conn.notion_pages("fixture")["pages"]
+        self.assertEqual([p["title"] for p in pages], ["회의록", "업무"])
+        self.assertFalse(self.conn.vault.read())
+        with patch.object(self.conn, "notion", return_value=[]):
+            self.conn.setup(
+                {
+                    "service": "Notion",
+                    "notion_key": "test",
+                    "notion_id": "0" * 32,
+                    "notion_type": "page",
+                }
+            )
+        self.assertTrue(self.conn.status()["Notion"])
+
+    def test_oauth_changes_only_after_successful_exchange(self):
+        self.conn.vault.update(client_id="previous", refresh_token="previous-token")
+        self.conn.port = 1234
+        result = self.conn.setup(
+            {
+                "service": "Gmail",
+                "method": "oauth",
+                "client_id": "123-demo.apps.googleusercontent.com",
+                "client_secret": "fixture",
+            }
+        )
+        self.assertIn("code_challenge=", result["url"])
+        self.assertEqual(self.conn.vault.read()["client_id"], "previous")
+        with (
+            patch(
+                "connections.request_json", return_value={"refresh_token": "new-token"}
+            ),
+            patch.object(self.conn, "gmail", return_value=([], {"last": "1"})),
+        ):
+            self.conn.callback(next(iter(self.conn.oauth)), "code")
+        self.assertEqual(self.conn.vault.read()["gmail_mode"], "oauth")
+        self.assertTrue(self.conn.status()["Gmail"])

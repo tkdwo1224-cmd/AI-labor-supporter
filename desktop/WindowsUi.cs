@@ -112,9 +112,11 @@ class Pet : Form
     static extern bool ShowWindow(IntPtr w, int cmd);
     [DllImport("user32.dll")]
     static extern bool IsWindow(IntPtr w);
-    public Pet(bool open)
+    readonly bool openConnections;
+    public Pet(bool open, bool openConnections)
     {
         first = open;
+        this.openConnections = openConnections;
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
         TopMost = true;
@@ -271,7 +273,9 @@ class Pet : Form
     {
         try
         {
-            if (Program.OpenSignal.WaitOne(0))
+            if (Program.ConnectionsSignal.WaitOne(0))
+                Popup("inbox");
+            else if (Program.OpenSignal.WaitOne(0))
                 Popup();
             if (tick++ % 3 != 0)
                 return;
@@ -286,7 +290,7 @@ class Pet : Form
             if (first)
             {
                 first = false;
-                Popup();
+                Popup(openConnections ? "inbox" : "home");
             }
             var available = ((IEnumerable)r["shortcuts"]).Cast<Dictionary<string, object>>().ToList();
             string signature = String.Join("|", available.Select(item => item["id"] + "/" + item["digest"]));

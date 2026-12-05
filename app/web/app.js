@@ -39,7 +39,7 @@ let key =
   "";
 if (key) {
   sessionStorage.setItem("key", key);
-  history.replaceState(null, "", location.pathname);
+  history.replaceState(null, "", location.pathname + location.search);
 }
 let data,
   view = "home",
@@ -152,10 +152,10 @@ function taskList(rows) {
     : empty("표시할 업무가 없습니다.");
 }
 function serviceList() {
-  return ["Gmail", "네이버", "Notion"]
+  return ["Gmail", "네이버", "다음", "Notion"]
     .map((s) => {
       const sync = data.settings["sync_" + s] || {};
-      return `<div class="service ${data.connections[s] && !sync.error ? "on" : ""}"><div class="grow">${E(s)}</div><small>${E(sync.error ? "확인 필요" : sync.at ? relativeDate(sync.at) : data.connections[s] ? "연결됨" : "미연결")}</small></div>`;
+      return `<div class="service ${data.connections[s] && !sync.error ? "on" : ""}"><div class="grow">${E(s)}</div><small>${E(sync.error ? "확인 필요" : data.connections[s] ? relativeDate(sync.at) : "미연결")}</small></div>`;
     })
     .join("");
 }
@@ -190,7 +190,7 @@ function calendar() {
 function inbox() {
   return (
     heading("수신함") +
-    `<div class="actions">${["Gmail", "네이버", "Notion"].map((x) => btn(data.connections[x] ? "sync" : "connect", E(x) + (data.connections[x] ? " 가져오기" : " 연결"), "secondary", x)).join("")}</div><div class="sectionhead"><h2>최근 자료</h2><span class="stat">${data.inbox.length}</span></div>` +
+    `<div class="actions">${["Gmail", "네이버", "다음", "Notion"].map((x) => btn(data.connections[x] ? "sync" : "connect", E(x) + (data.connections[x] ? " 가져오기" : " 연결"), "secondary", x)).join("")}</div><div class="sectionhead"><h2>최근 자료</h2><span class="stat">${data.inbox.length}</span></div>` +
     (data.inbox.length
       ? data.inbox
           .map(
@@ -289,7 +289,7 @@ function settings() {
       ],
       s.engine || "Codex",
     )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section>
-<section class="card"><h2>계정과 연동</h2>${["Gmail", "네이버", "Notion", "Claude"].map((x) => `<div class="item"><div class="grow"><strong>${x}</strong><small>${data.connections[x] ? "연결 정보 저장됨" : "미연결"} ${E((s["sync_" + x] || {}).error || "")}</small></div>${btn("connect", "연결 설정", "secondary", x)}</div>`).join("")}<div class="item"><div class="grow"><strong>Codex CLI</strong><small>${data.codex ? "설치됨" : "설치 필요"}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "로그인" : "설치")}</div></section>
+<section class="card"><h2>계정과 연동</h2>${["Gmail", "네이버", "다음", "Notion", "Claude"].map((x) => `<div class="item"><div class="grow"><strong>${x}</strong><small>${data.connections[x] ? (x === "Claude" ? "키 저장됨" : "연결 확인됨") : "미연결"} ${E((s["sync_" + x] || {}).error || "")}</small></div>${btn("connect", "연결 설정", "secondary", x)}</div>`).join("")}<div class="item"><div class="grow"><strong>Codex CLI</strong><small>${data.codex ? "설치됨" : "설치 필요"}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "로그인" : "설치")}</div></section>
 <section class="card"><h2>업데이트와 백업</h2><p class="muted">현재 버전 ${E(data.version)} · ${E(data.update.message || "GitHub 정식 배포 채널")}</p><div class="actions space">${btn("update", "업데이트 확인")}${btn("backup", "암호화 백업")}${btn("restore", "백업 복원")}</div></section></div>`
   );
 }
@@ -341,28 +341,80 @@ function taskDialog(t = {}) {
     )}</select></label><label>메모<textarea rows="3" name="note">${E(t.note || "")}</textarea></label><div class="actions"><button class="primary">저장</button>${t.id ? btn("snooze", "1시간 미루기", "secondary", t.id) + btn("ask-delete", "삭제", "danger", t.id) : ""}</div></form>`,
   );
 }
-const creds = {
+const providerHelp = {
   Gmail: [
-    ["client_id", "데스크톱 OAuth 클라이언트 ID"],
-    ["client_secret", "클라이언트 보안 비밀"],
+    "Google 앱 비밀번호 발급",
+    "https://myaccount.google.com/apppasswords",
+    "Google 계정에서 2단계 인증을 켜고 ‘하루 비서’용 16자리 앱 비밀번호를 만드세요. 이 방식은 받은편지함의 최근 메일을 읽습니다.",
   ],
   네이버: [
-    ["naver_user", "네이버 메일 주소"],
-    ["naver_password", "IMAP 애플리케이션 비밀번호"],
+    "네이버 IMAP 및 앱 비밀번호 안내",
+    "https://help.naver.com/service/30029/contents/21344?lang=ko",
+    "네이버 메일 환경설정에서 IMAP을 켜고, 네이버 계정의 2단계 인증에서 애플리케이션 비밀번호를 만드세요.",
+  ],
+  다음: [
+    "다음 앱 비밀번호 발급 안내",
+    "https://cs.daum.net/notice/636",
+    "다음 메일 환경설정에서 IMAP을 켜고 다음 회원 마이페이지의 계정 보안에서 앱 비밀번호를 만드세요.",
   ],
   Notion: [
-    ["notion_key", "연결 토큰"],
-    ["notion_id", "페이지 URL 또는 데이터 소스 ID"],
+    "Notion 연결 관리",
+    "https://www.notion.so/my-integrations",
+    "Notion에서 읽기 권한이 있는 연결을 만들고 대상 페이지의 메뉴에서 그 연결에 접근을 허용하세요. 토큰을 입력한 뒤 공유된 페이지를 선택할 수 있습니다.",
   ],
+};
+const credFields = {
+  Gmail: [
+    ["gmail_user", "Gmail 전체 주소"],
+    ["gmail_password", "Google 앱 비밀번호 (16자리)"],
+  ],
+  네이버: [
+    ["naver_user", "네이버 메일 주소 또는 아이디"],
+    ["naver_password", "네이버 애플리케이션 비밀번호"],
+  ],
+  다음: [
+    ["daum_user", "다음 메일 주소 또는 아이디"],
+    ["daum_password", "다음 앱 비밀번호"],
+  ],
+  Notion: [["notion_key", "Notion 읽기 권한 토큰"]],
   Claude: [
     ["claude_key", "Anthropic API 키"],
     ["claude_model", "사용 가능한 모델 ID"],
   ],
 };
-function connect(s) {
+function connect(service, oauth = false) {
+  const help = providerHelp[service];
+  const fields = oauth
+    ? [
+        ["client_id", "데스크톱 클라이언트 ID"],
+        ["client_secret", "클라이언트 보안 비밀"],
+      ]
+    : credFields[service];
+  const guide =
+    help && !oauth
+      ? `<p class="sub">${E(help[2])}</p><a href="${E(help[1])}" rel="noreferrer" target="_blank">${E(help[0])} ↗</a>`
+      : "";
+  const inputs = fields
+    .map(
+      ([key, label]) =>
+        `<label>${E(label)}<input name="${key}" type="${/key|password|secret/.test(key) ? "password" : key === "gmail_user" ? "email" : "text"}" autocomplete="off" spellcheck="false" ${key === "client_secret" ? "" : "required"}></label>`,
+    )
+    .join("");
+  const notion =
+    service === "Notion"
+      ? `<div class="actions">${btn("notion-discover", "공유 페이지 찾기")}</div><div id="notion-results"></div><label>페이지 링크 또는 데이터 소스 ID<input required name="notion_id" autocomplete="off"></label><label>대상 종류<select name="notion_type"><option value="page">페이지</option><option value="data_source">데이터 소스</option></select></label>`
+      : "";
+  const alternatives =
+    service === "Gmail"
+      ? btn(
+          oauth ? "gmail-imap" : "gmail-oauth",
+          oauth ? "앱 비밀번호로 연결" : "등록된 OAuth 앱으로 연결",
+          "secondary",
+        )
+      : "";
   dialog(
-    s + " 연결",
-    `<form id="credform" class="stack"><input type="hidden" name="service" value="${E(s)}">${creds[s].map(([k, l]) => `<label>${l}<input autocomplete="off" type="${/key|secret|password/.test(k) ? "password" : "text"}" name="${k}"></label>`).join("")}${s === "Notion" ? '<label>종류<select name="notion_type"><option value="page">페이지</option><option value="data_source">데이터 소스</option></select></label>' : ""}<p class="muted small">연결 정보는 이 Windows 사용자 계정으로 암호화해 보관합니다.</p><button class="primary">${s === "Gmail" ? "Google 로그인 준비" : "저장"}</button></form>`,
+    service + " 연결",
+    `<form id="credform" class="stack"><input type="hidden" name="service" value="${E(service)}"><input type="hidden" name="method" value="${oauth ? "oauth" : "direct"}">${guide}${inputs}${notion}<p class="muted small">인증 정보는 이 Windows 계정으로 암호화해 보관합니다.</p><div class="actions"><button class="primary">${oauth ? "Google 로그인 준비" : service === "Claude" ? "저장" : "연결하고 가져오기"}</button>${alternatives}</div></form>`,
   );
 }
 function toolAnalysis(item) {
@@ -460,7 +512,7 @@ function bindDrop() {
 async function showItem(id) {
   const r = await api("item.get", { id });
   const origin =
-    /^https:\/\/(mail\.google\.com|mail\.naver\.com|(?:www\.)?notion\.so)\//.test(
+    /^https:\/\/(mail\.google\.com|mail\.naver\.com|mail\.daum\.net|(?:www\.)?notion\.so)\//.test(
       r.origin || "",
     )
       ? `<a href="${E(r.origin)}" target="_blank" rel="noreferrer">원문 열기</a>`
@@ -513,7 +565,28 @@ document.addEventListener("click", async (ev) => {
       closeDialog();
       await refresh();
     } else if (a === "connect") connect(id);
-    else if (a === "sync") {
+    else if (a === "gmail-oauth" || a === "gmail-imap")
+      connect("Gmail", a === "gmail-oauth");
+    else if (a === "notion-discover") {
+      const form = $("#credform"),
+        token = form.elements.notion_key.value.trim();
+      if (!token) throw Error("먼저 Notion 토큰을 입력해 주세요.");
+      const { pages, more } = await api("notion.pages", { token });
+      const result = $("#notion-results");
+      if (!result) return;
+      if (!pages.length) {
+        result.textContent =
+          "접근할 수 있는 페이지가 없습니다. Notion에서 페이지를 연결에 공유한 다음 다시 눌러 주세요.";
+        return;
+      }
+      result.innerHTML = `<label>공유된 페이지<select id="notion-select"><option value="">선택하세요</option>${pages.map((p, i) => `<option value="${i}">${E(p.title)} · ${p.type === "page" ? "페이지" : "데이터 소스"}</option>`).join("")}</select></label>${more ? "<small>목록에 없으면 아래에 링크를 직접 입력하세요.</small>" : ""}`;
+      $("#notion-select").onchange = (e) => {
+        const v = e.target.value;
+        if (v === "") return;
+        form.elements.notion_id.value = pages[v].id;
+        form.elements.notion_type.value = pages[v].type;
+      };
+    } else if (a === "sync") {
       toast("자료를 가져오고 있습니다.");
       const x = await api("connection.sync", { service: id });
       await refresh();
@@ -667,6 +740,7 @@ document.addEventListener("submit", async (e) => {
       toast("설정을 저장했습니다.");
     }
     if (f.getAttribute("id") === "credform") {
+      if (b) b.textContent = "연결 확인 중…";
       const r = await api("connection.save", d);
       await refresh();
       if (r.url)
@@ -676,7 +750,11 @@ document.addEventListener("submit", async (e) => {
         );
       else {
         closeDialog();
-        toast("연결 정보를 저장했습니다.");
+        toast(
+          d.service === "Claude"
+            ? "연결 정보를 저장했습니다."
+            : d.service + " 연결 확인 · " + r.count + "건을 가져왔습니다.",
+        );
       }
     }
     if (f.getAttribute("id") === "urlform") await analyze([], d.url.trim());
@@ -706,7 +784,14 @@ document.addEventListener("submit", async (e) => {
     errorMsg(err);
   } finally {
     working = false;
-    if (b) b.disabled = false;
+    if (b) {
+      b.disabled = false;
+      if (
+        f.getAttribute("id") === "credform" &&
+        b.textContent === "연결 확인 중…"
+      )
+        b.textContent = "다시 시도";
+    }
   }
 });
 refresh().catch((e) => {

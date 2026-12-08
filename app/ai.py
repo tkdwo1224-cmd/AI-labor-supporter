@@ -4,6 +4,7 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 
@@ -27,13 +28,20 @@ def find_codex():
     return None
 
 
-def ask(prompt, folder):
+def ask(prompt, folder, *, isolated=False):
     """Run a bounded app-server thread with no external actions or approvals."""
+    if isolated:
+        with tempfile.TemporaryDirectory(prefix="labor-advisory-") as workspace:
+            return _ask(prompt, Path(workspace))
+    cwd = Path(folder) / "ai-session"
+    cwd.mkdir(exist_ok=True)
+    return _ask(prompt, cwd)
+
+
+def _ask(prompt, cwd):
     exe = find_codex()
     if not exe:
         raise ValueError("설정에서 Codex CLI를 설치한 뒤 로그인해 주세요.")
-    cwd = Path(folder) / "ai-session"
-    cwd.mkdir(exist_ok=True)
     flags = [
         "-c",
         'web_search="disabled"',

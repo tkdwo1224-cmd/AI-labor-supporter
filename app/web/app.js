@@ -11,6 +11,7 @@ const E = (s) =>
 const paths = {
   home: "M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3z",
   calendar: "M4 5h16v16H4z M8 3v4m8-4v4M4 10h16m-11 5 2 2 4-5",
+  advisory: "M5 4h10l4 4v12H5z M14 4v5h5 M8 12h8m-8 4h6",
   inbox: "m3 6 18 0v13H3z M3 7l9 7 9-7",
   chat: "M4 4h16v13H9l-5 4z",
   search: "M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
@@ -27,6 +28,7 @@ const icon = (k) =>
 const pages = {
   home: "오늘",
   calendar: "일정과 업무",
+  advisory: "노무자문",
   inbox: "수신함",
   chat: "채팅",
   search: "PC 자료 검색",
@@ -131,7 +133,7 @@ async function refresh(force = true) {
       (!working &&
         !formDirty &&
         !$("#dialog").open &&
-        !["search", "settings", "chat"].includes(view))
+        !["search", "settings", "chat", "advisory"].includes(view))
     )
       render();
   }
@@ -142,6 +144,10 @@ function navigate(id) {
   tab = "전체";
   render();
   window.scrollTo(0, 0);
+  if (id === "advisory") {
+    loadAdvice();
+    watchAdvice();
+  }
 }
 function heading(title, actions = "") {
   return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
@@ -318,6 +324,7 @@ function render() {
   $("#page").innerHTML = {
     home,
     calendar,
+    advisory: advicePage,
     inbox,
     chat,
     search,
@@ -586,7 +593,8 @@ document.addEventListener("click", async (ev) => {
     t = data?.tasks.find((x) => x.id === id);
   b.disabled = true;
   try {
-    if (a === "nav") navigate(id);
+    if (a.startsWith("adv-")) await adviceAction(a.slice(4), id);
+    else if (a === "nav") navigate(id);
     else if (a === "close") closeDialog();
     else if (["settings", "calendar"].includes(a)) navigate(a);
     else if (a === "new") taskDialog();
@@ -763,6 +771,10 @@ document.addEventListener("submit", async (e) => {
   if (b) b.disabled = true;
   working = true;
   try {
+    if (f.id.startsWith("advisor-")) {
+      await submitAdvice(f, d);
+      return;
+    }
     if (f.getAttribute("id") === "taskform") {
       if (!d.id) delete d.id;
       await api("task.save", d);
@@ -858,7 +870,11 @@ document.addEventListener("submit", async (e) => {
     }
   }
 });
-refresh().catch((e) => {
-  $("#page").textContent = e.message;
-});
+refresh()
+  .then(() => {
+    if (view === "advisory") loadAdvice();
+  })
+  .catch((e) => {
+    $("#page").textContent = e.message;
+  });
 setInterval(() => refresh(false).catch(() => {}), 5000);

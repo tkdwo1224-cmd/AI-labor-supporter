@@ -396,6 +396,16 @@ form.stack,
   display: grid;
   gap: 13px;
 }
+.ad-preview {
+  max-height: 310px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 0;
+  border-radius: 9px;
+  background: var(--surface);
+  padding: 14px;
+}
 label {
   display: grid;
   gap: 5px;

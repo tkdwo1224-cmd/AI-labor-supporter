@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import ai
+from advisory import Advisory, CATEGORIES, TERMS
 from connections import Connections
 import inventory
 import search_files
@@ -33,6 +34,7 @@ class App:
     def __init__(self, folder):
         self.store = Store(folder)
         self.conn = Connections(self.store)
+        self.advisory = Advisory(self.store, self.conn.vault)
         self.pending = {}
         self.petter = queue.Queue()
         self.ready_update = None
@@ -274,7 +276,54 @@ class App:
         finally:
             self.chat_lock.release()
 
+    def _run_advisory(self, case, payload, mode):
+        try:
+            self.advisory.run(case, payload, mode)
+        except Exception:
+            self.advisory.fail(case["id"])
+        finally:
+            with self.lock:
+                self.busy -= 1
+
+    def advisory_request(self, op, d):
+        workflow = self.advisory
+        if op == "advisory.list":
+            return {**workflow.list(), "categories": CATEGORIES, "terms": TERMS}
+        if op == "advisory.get":
+            return workflow.view(workflow.get(d["id"]))
+        if op == "advisory.configure":
+            return workflow.configure(d.get("oc"))
+        if op == "advisory.run":
+            if not ai.find_codex():
+                raise ValueError("Codex CLI를 설치하고 로그인해 주세요.")
+            case, payload, mode = workflow.reserve(d)
+            started = workflow.view(case)
+            with self.lock:
+                self.busy += 1
+            worker = threading.Thread(target=self._run_advisory, args=(case, payload, mode), daemon=True)
+            try:
+                worker.start()
+            except RuntimeError:
+                with self.lock:
+                    self.busy -= 1
+                workflow.fail(case["id"])
+                raise ValueError("자문 작업을 시작하지 못했습니다. 다시 시도해 주세요.") from None
+            return started
+        operations = {
+            "advisory.save": workflow.save_case, "advisory.example": workflow.example,
+            "advisory.search": workflow.search, "advisory.fetch": workflow.fetch,
+            "advisory.counter": workflow.record_counter_search,
+            "advisory.attach": workflow.attach, "advisory.remove": workflow.remove,
+            "advisory.preview": workflow.preview, "advisory.edit": workflow.edit,
+            "advisory.approve": workflow.approve, "advisory.export": workflow.export,
+        }
+        if op not in operations:
+            raise ValueError("지원하지 않는 노무자문 작업입니다.")
+        return operations[op](d)
+
     def dispatch(self, op, d):
+        if op.startswith("advisory."):
+            return self.advisory_request(op, d)
         s = self.store
         if op == "state":
             return self.state()
@@ -477,28 +526,21 @@ class App:
             with s.db() as c, closing(sqlite3.connect(d["path"])) as out:
                 c.backup(out)
         elif op == "native.restore":
-            with closing(sqlite3.connect(d["path"])) as restored, s.db() as target:
-                names = {
-                    row[0]
-                    for row in restored.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table'"
-                    )
-                }
-                if (
-                    not {
-                        "settings",
-                        "tasks",
-                        "inbox",
-                        "messages",
-                        "tools",
-                        "tool_history",
+            with self.lock:
+                if self.busy > 1:
+                    raise ValueError("진행 중인 작업이 끝나면 백업을 복원해 주세요.")
+                with closing(sqlite3.connect(d["path"])) as restored, s.db() as target:
+                    names = {
+                        row[0] for row in restored.execute(
+                            "SELECT name FROM sqlite_master WHERE type='table'"
+                        )
                     }
-                    <= names
-                    or restored.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
-                ):
-                    raise ValueError("정상적인 업무 비서 백업이 아닙니다.")
-                restored.backup(target)
-            s.set("search_folder", "")
+                    required = {"settings", "tasks", "inbox", "messages", "tools", "tool_history"}
+                    if required - names or restored.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                        raise ValueError("정상적인 업무 비서 백업이 아닙니다.")
+                    restored.backup(target)
+                s.set("search_folder", "")
+                self.advisory.load_schema()
         else:
             raise ValueError("지원하지 않는 요청입니다.")
         return {"ok": True}
@@ -556,6 +598,7 @@ def run():
             assets = {
                 "/": "index.html",
                 "/app.js": "app.js",
+                "/advisory.js": "advisory.js",
                 "/app.css": "app.css",
                 "/icon.svg": "icon.svg",
             }

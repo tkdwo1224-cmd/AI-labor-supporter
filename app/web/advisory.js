@@ -18,11 +18,12 @@ const advisoryStatuses = {
   approved: "승인 완료",
 };
 const officialLinks = [
-  ["국가법령정보센터", "https://www.law.go.kr/"],
-  ["고용노동부 노동포털", "https://labor.moel.go.kr/"],
-  ["대법원 종합법률정보", "https://glaw.scourt.go.kr/"],
-  ["엘박스 열기 ↗", "https://lbox.kr/v2"],
+  ["국가법령정보센터", "law", "https://www.law.go.kr/"],
+  ["고용노동부 노동포털", "moel", "https://labor.moel.go.kr/"],
+  ["대법원 종합법률정보", "court", "https://glaw.scourt.go.kr/"],
+  ["엘박스", "lbox", "https://lbox.kr/v2"],
 ];
+const researchTimeout = 10000;
 let adviceIndex,
   adviceError,
   adviceCase,
@@ -30,6 +31,7 @@ let adviceIndex,
   adviceSearchError = "",
   adviceForm = {};
 let adviceTimer = 0;
+let selectedRead;
 const adbtn = (act, text, cls = "secondary", id = "") =>
   btn("adv-" + act, text, cls, id);
 const adlink = (text, url) =>
@@ -56,7 +58,7 @@ const adarea = (
 ) =>
   `<label>${E(label)}<textarea aria-label="${E(label)}" name="${name}" maxlength="${max}" rows="${rows}" ${required ? "required" : ""} ${readonly ? "readonly" : ""}>${E(value)}</textarea></label>`;
 const adselect = (label, name, choices, value) =>
-  `<label>${E(label)}<select name="${name}">${opts(choices, value)}</select></label>`;
+  `<label>${E(label)}<select aria-label="${E(label)}" name="${name}">${opts(choices, value)}</select></label>`;
 const adsubmit = (label) =>
   `<button type="submit" class="primary">${E(label)}</button>`;
 const adroles = [
@@ -81,6 +83,43 @@ function clearAdviceSearch() {
   adviceRows = [];
   adviceSearchError = "";
   adviceForm = {};
+  selectedRead = null;
+}
+async function openResearchBrowser(site, url) {
+  const signal = AbortSignal.timeout(researchTimeout);
+  const status =
+    $("#dialog[open] #ad-modal-research-status") || $("#research-status");
+  if (status) status.textContent = "전용 창을 열고 있습니다…";
+  try {
+    const request = await api("advisory.browser", { site, url }, signal);
+    while (!signal.aborted) {
+      const { status: result } = await api(
+        "advisory.browser_status",
+        { id: request.id },
+        signal,
+      );
+      if (result === "opened") {
+        if (status?.isConnected) status.textContent = "전용 창을 열었습니다.";
+        return;
+      }
+      if (result === "failed" || result === "expired") break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+  } catch (err) {
+    if (!signal.aborted && status?.isConnected) {
+      status.textContent = err.message;
+      return;
+    }
+  }
+  if (status?.isConnected)
+    status.textContent =
+      "전용 창 열기를 확인하지 못했습니다. 아래 직접 열기 링크를 이용할 수 있습니다.";
+}
+function researchLinks() {
+  return `<div class="actions">${officialLinks.map(([label, site]) => adbtn("browser", label + " 열기", "secondary", site)).join("")}</div>
+    <p id="research-status" class="muted small" role="status"></p>
+    <details><summary>공식 사이트 직접 열기</summary><div class="actions">
+    ${officialLinks.map(([label, , url]) => adlink(label + " ↗", url)).join("")}</div></details>`;
 }
 function watchAdvice() {
   clearTimeout(adviceTimer);
@@ -121,7 +160,9 @@ function advicePage() {
     <div class="item"><div class="grow"><strong>국가법령정보센터</strong>
     <small>${adviceIndex.law_configured ? "이 PC에서 공식 검색을 설정했습니다." : "이 PC의 법제처 OC를 설정하거나 공식 원문을 직접 등록할 수 있습니다."}</small></div>
     ${adbtn("settings", "법제처 연결 설정")}</div>
-    <div class="item"><div class="grow"><strong>엘박스</strong><small>연동 권한 확인 중 · 검색어 복사와 직접 검색 사용 가능</small></div>${adlink("엘박스 열기 ↗", officialLinks[3][1])}</div>
+    <div class="item"><div class="grow"><strong>엘박스</strong><small>전용 창에서 직접 로그인하고 검색할 수 있습니다.</small></div>${adbtn("browser", "엘박스 전용 창 열기", "secondary", "lbox")}</div>
+    <p id="research-status" class="muted small" role="status"></p>
+    <details><summary>엘박스 직접 열기</summary>${adlink("엘박스 ↗", officialLinks[3][2])}</details>
     <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div>${adbtn("example", "기존 자문 추가")}</div>
     </section>
     <section class="card stack"><h2>자문 기록</h2>${
@@ -169,12 +210,13 @@ function adviceEvidence() {
         ${adselect("검색 목적", "purpose", adroles, adviceForm.purpose)}</div>
       ${adfield("비식별 검색어 또는 판례 사건번호", "query", 100, adviceForm.query, true)}
       <div class="actions">${adbtn("preset", "분야 검색어", "secondary", "0")}
-      ${adbtn("preset", "반대 근거 검색어", "secondary", "1")}${adbtn("copy-term", "검색어 복사")}</div>
+      ${adbtn("preset", "반대 근거 검색어", "secondary", "1")}${adbtn("copy-term", "검색어 복사")}${adbtn("case-number", "사건번호로 전환")}</div>
       ${adcheck("exact_ref", "판례의 사건번호로 조회")}
       ${adcheck("public_query", "고객 식별정보를 지운 검색어입니다.", true)}
-      <div class="actions">${adsubmit("공식 API 조회")}${adviceIndex.law_configured ? "" : adbtn("settings", "법제처 연결 설정")}</div>
+      <div class="actions">${adsubmit("공식 API 조회")}${adbtn("lbox-search", "검색어 복사하고 엘박스 열기")}${adviceIndex.law_configured ? "" : adbtn("settings", "법제처 연결 설정")}</div>
     </form>
-    <div class="actions">${officialLinks.map(([name, url]) => adlink(name, url)).join("")}</div>
+    ${researchLinks()}
+    <p id="ad-read-status" class="muted small" role="status"></p>
     ${adviceSearchError ? `<p role="alert" class="err">${E(adviceSearchError)}</p>` : ""}
     ${adviceRows
       .map(
@@ -183,7 +225,7 @@ function adviceEvidence() {
           i,
         ) => `<div class="item"><div class="grow"><strong>${E(x.title)}</strong>
     <small>${E([x.reference_number, x.issued_date, x.effective_date && "시행 " + x.effective_date].filter(Boolean).join(" · "))}</small></div>
-    ${adbtn("fetch", "원문 확인", "secondary", String(i))}</div>`,
+    ${adbtn("fetch", "본문 조회", "secondary", String(i))}${adbtn("manual-result", "전용 창에서 확인", "secondary", String(i))}</div>`,
       )
       .join("")}
     ${history ? `<details><summary>최근 근거 확인 기록</summary><ul>${history}</ul></details>` : ""}
@@ -255,24 +297,30 @@ function caseForm(c = {}) {
     ${adsubmit("질의 저장")}</form>`,
   );
 }
-function sourceForm(row) {
-  const fields = row
+function sourceForm(row, { manual = !row, message = "" } = {}) {
+  const fields = !manual
     ? `<input type="hidden" name="target" value="${E(row.target)}">
     <input type="hidden" name="document_id" value="${E(row.document_id)}">
+    <input type="hidden" name="source_token" value="${E(row.source_token)}">
     <div><strong>${E(row.title)}</strong><p>${adlink("공식 원문 ↗", row.source_url)}</p></div>`
-    : `${adselect("자료 유형", "document_type", adtypes)}
-    ${adfield("공식 문서 제목", "title", 260, "", true)}
-    ${adfield("사건·문서번호 또는 법령 공포번호", "reference_number", 100, "", true)}
-    ${adfield("공식 원문 링크", "source_url", 1500, "", true, "url")}
-    <div class="pair">${adfield("선고·발행일", "issued_date", 10, "", false, "date")}
-    ${adfield("법령·행정규칙 시행일", "effective_date", 10, "", false, "date")}</div>
+    : `${message ? `<p class="err" role="status">${E(message)}</p>` : ""}
+    <div class="actions">${adbtn("browser", "전용 창에서 원문 열기", "secondary", "form-document")}${row ? adlink("원문 직접 열기 ↗", row.source_url) : ""}</div>
+    <p id="ad-modal-research-status" class="muted small" role="status"></p>
+    ${adselect("자료 유형", "document_type", adtypes, row?.document_type)}
+    ${adfield("공식 문서 제목", "title", 260, row?.title, true)}
+    ${adfield("사건·문서번호 또는 법령 공포번호", "reference_number", 100, row?.reference_number, true)}
+    ${adfield("공식 원문 링크", "source_url", 1500, row?.source_url, true, "url")}
+    <div class="pair">${adfield("선고·발행일", "issued_date", 10, row?.issued_date, false, "date")}
+    ${adfield("법령·행정규칙 시행일", "effective_date", 10, row?.effective_date, false, "date")}</div>
+    <p class="muted small">브라우저에서 확인한 원문을 복사해 붙여 넣으세요. 인용할 문구만 복사했다면 붙여 넣은 문구를 발췌에도 사용할 수 있습니다.</p>
     ${adcheck("checked", "공식 원문과 로컬 보관 권한을 대조했습니다.", true)}`;
   dialog(
-    row ? "공식 원문 확인" : "공식 원문 직접 등록",
+    manual ? "공식 원문 직접 등록" : "공식 원문 확인",
     `<form id="advisor-attach" class="stack">
     ${fields}
-    ${adarea("공식 원문", "original_text", 80000, row?.original_text, true, 7, Boolean(row))}
+    ${adarea("공식 원문", "original_text", 80000, row?.original_text, true, 7, !manual)}
     ${adarea("인용할 부분 · 원문에서 그대로 복사", "excerpt", 2500, "", true)}
+    ${manual ? adbtn("use-pasted", "붙여 넣은 문구를 발췌에도 사용") : ""}
     ${adselect("자료 역할", "role", adroles, adviceForm.purpose)}
     ${adcheck("allow_ai", "이 발췌의 Codex 전달 권한과 비식별 상태를 확인했습니다.")}
     ${adsubmit("근거 등록")}</form>`,
@@ -317,6 +365,31 @@ async function adviceAction(action, id) {
       ${adsubmit("기존 자문 저장")}</form>`,
     );
   if (action === "manual") return sourceForm();
+  if (action === "browser") {
+    if (id === "form-document")
+      return openResearchBrowser(
+        "document",
+        $("#advisor-attach").elements.source_url.value,
+      );
+    return openResearchBrowser(id);
+  }
+  if (action === "manual-result") {
+    const row = adviceRows[Number(id)];
+    selectedRead = null;
+    $("#ad-read-status").textContent = "";
+    sourceForm(row, { manual: true });
+    return openResearchBrowser("document", row.source_url);
+  }
+  if (action === "use-pasted") {
+    const fields = $("#advisor-attach").elements;
+    const text = fields.original_text.value.trim();
+    if (!text || text.length > 2500)
+      throw Error("발췌로 사용할 문구를 2,500자 이내로 붙여 넣으세요.");
+    if (fields.excerpt.value && fields.excerpt.value !== text)
+      throw Error("기존 발췌를 바꾸려면 발췌 칸에 직접 붙여 넣으세요.");
+    fields.excerpt.value = text;
+    return fields.excerpt.focus();
+  }
   if (action === "counter")
     return dialog(
       "반대 근거·후속 해석 확인",
@@ -330,12 +403,51 @@ async function adviceAction(action, id) {
   if (action === "fetch") {
     const row = adviceRows[Number(id)];
     const caseID = adviceCase.id;
-    const result = await api("advisory.fetch", {
-      id: caseID,
-      target: row.target,
-      document_id: row.document_id,
-    });
-    if (view === "advisory" && adviceCase?.id === caseID) sourceForm(result);
+    const signal = AbortSignal.timeout(researchTimeout);
+    selectedRead = signal;
+    const status = $("#ad-read-status");
+    if (status) status.textContent = "선택한 문서의 본문을 조회하고 있습니다…";
+    try {
+      const result = await api(
+        "advisory.fetch",
+        {
+          id: caseID,
+          target: row.target,
+          document_id: row.document_id,
+        },
+        signal,
+      );
+      if (
+        view === "advisory" &&
+        adviceCase?.id === caseID &&
+        selectedRead === signal &&
+        !$("#dialog").open
+      )
+        sourceForm(result);
+    } catch (err) {
+      if (
+        view === "advisory" &&
+        adviceCase?.id === caseID &&
+        selectedRead === signal &&
+        !$("#dialog").open
+      )
+        sourceForm(row, {
+          manual: true,
+          message: signal.aborted
+            ? "본문 조회 대기 시간이 지났습니다."
+            : err.message,
+        });
+    } finally {
+      if (selectedRead === signal && status?.isConnected)
+        status.textContent = "";
+    }
+    return;
+  }
+  if (action === "case-number") {
+    form.elements.target.value = "prec";
+    form.elements.exact_ref.checked = true;
+    form.elements.public_query.checked = false;
+    form.elements.query.select();
     return;
   }
   if (action === "preset") {
@@ -348,12 +460,13 @@ async function adviceAction(action, id) {
     form.elements.public_query.checked = false;
     return form.elements.query.focus();
   }
-  if (action === "copy-term") {
+  if (action === "copy-term" || action === "lbox-search") {
     const query = form.elements.query.value.trim();
     if (!query) throw Error("비식별 검색어를 입력해 주세요.");
     if (!form.elements.public_query.checked)
       throw Error("고객 식별정보를 지운 검색어인지 확인해 주세요.");
     await navigator.clipboard.writeText(query);
+    if (action === "lbox-search") return openResearchBrowser("lbox");
     return toast("검색어를 복사했습니다.");
   }
   if (action === "remove")
@@ -437,10 +550,27 @@ async function submitAdvice(form, data) {
   const includeCase = c && !["example", "configure"].includes(operation);
   const binding = includeCase ? { id: c.id, revision: c.revision } : {};
   const isNew = operation === "save" && form.dataset.new === "true";
-  const result = await api("advisory." + operation, {
-    ...(isNew ? {} : binding),
-    ...data,
-  });
+  const args = { ...(isNew ? {} : binding), ...data };
+  let result;
+  if (operation === "search") {
+    const status = $("#ad-read-status");
+    const signal = AbortSignal.timeout(researchTimeout);
+    if (status) status.textContent = "공식 검색 결과를 기다리고 있습니다…";
+    try {
+      result = await api("advisory.search", args, signal);
+    } catch (err) {
+      if (!signal.aborted) throw err;
+      if (view !== "advisory" || adviceCase?.id !== c?.id) return;
+      adviceRows = [];
+      adviceSearchError =
+        "공식 검색 대기 시간이 지났습니다. 전용 창에서 원문을 확인할 수 있습니다.";
+      return render();
+    } finally {
+      if (status?.isConnected) status.textContent = "";
+    }
+  } else {
+    result = await api("advisory." + operation, args);
+  }
   if (view !== "advisory") return;
   if (operation === "search") {
     if (adviceCase?.id !== c?.id) return;

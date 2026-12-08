@@ -18,6 +18,7 @@ import ai
 from advisory import Advisory, CATEGORIES, TERMS
 from connections import Connections
 import inventory
+from legal_sources import RESEARCH_SITES, official_link
 import search_files
 from storage import Store, now
 import updates
@@ -37,6 +38,7 @@ class App:
         self.advisory = Advisory(self.store, self.conn.vault)
         self.pending = {}
         self.petter = queue.Queue()
+        self.research_requests = {}
         self.ready_update = None
         self.lock = threading.Lock()
         self.chat_lock = threading.Lock()
@@ -293,6 +295,29 @@ class App:
             return workflow.view(workflow.get(d["id"]))
         if op == "advisory.configure":
             return workflow.configure(d.get("oc"))
+        if op == "advisory.browser":
+            site = d.get("site")
+            url = official_link(d.get("url", ""))[0] if site == "document" else RESEARCH_SITES.get(site)
+            if not url:
+                raise ValueError("지원하는 공식 사이트를 선택해 주세요.")
+            request_id = secrets.token_hex(16)
+            with self.lock:
+                now_mono = time.monotonic()
+                self.research_requests = {
+                    key: req for key, req in self.research_requests.items()
+                    if req["deadline"] > now_mono
+                }
+                if len(self.research_requests) >= 12:
+                    raise ValueError("전용 브라우저 요청이 몰렸습니다. 잠시 후 다시 시도해 주세요.")
+                self.research_requests[request_id] = {
+                    "url": url, "deadline": now_mono + 10, "status": "queued",
+                }
+            return {"id": request_id, "url": url}
+        if op == "advisory.browser_status":
+            with self.lock:
+                request = self.research_requests.get(d.get("id"))
+                status = request["status"] if request and request["deadline"] > time.monotonic() else "expired"
+            return {"status": status}
         if op == "advisory.run":
             if not ai.find_codex():
                 raise ValueError("Codex CLI를 설치하고 로그인해 주세요.")
@@ -492,7 +517,13 @@ class App:
             try:
                 cmd = self.petter.get_nowait()
             except queue.Empty:
-                cmd = {}
+                with self.lock:
+                    cmd = {}
+                    for key, request in self.research_requests.items():
+                        if request["status"] == "queued" and request["deadline"] > time.monotonic():
+                            request["status"] = "launching"
+                            cmd = {"action": "research-browser", "id": key, "url": request["url"]}
+                            break
             settings = s.settings()
             with s.db() as c:
                 notes = [
@@ -510,6 +541,11 @@ class App:
                 "browser": settings.get("browser", "edge"),
                 "theme": settings.get("theme", "codex"),
             }
+        elif op == "native.research_result":
+            with self.lock:
+                request = self.research_requests.get(d.get("id"))
+                if request and request["status"] == "launching":
+                    request["status"] = "opened" if d.get("opened") is True else "failed"
         elif op == "native.ack":
             s.ack_alerts(d.get("alerts", []))
             with s.db() as c:
@@ -650,6 +686,8 @@ def run():
                         with app.lock:
                             app.busy -= 1
                 self.reply(200, out)
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                return
             except (ValueError, KeyError, TypeError) as e:
                 self.reply(400, {"error": str(e)[:400]})
             except Exception as e:

@@ -329,6 +329,21 @@ class Pet : Form
         try
         {
             string a = (string)c["action"];
+            if (a == "research-browser")
+            {
+                bool opened = false;
+                try
+                {
+                    Desktop.OpenResearch(browser, (string)c["url"]);
+                    opened = true;
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine(ex.GetType().Name);
+                }
+                Program.Call("native.research_result", "id", c["id"], "opened", opened);
+                return;
+            }
             if (a == "popup")
                 Popup();
             if (a == "choose-folder")

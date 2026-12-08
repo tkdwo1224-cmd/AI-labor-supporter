@@ -75,9 +75,10 @@ const relativeDate = (d) =>
 const btn = (action, text, cls = "secondary", id = "") =>
   `<button type="button" class="${cls}" data-act="${action}" data-id="${E(id)}">${text}</button>`;
 const empty = (s) => `<div class="empty">${E(s)}</div>`;
-async function api(op, body = {}) {
+async function api(op, body = {}, signal) {
   const r = await fetch("/api", {
     method: "POST",
+    signal,
     headers: {
       Authorization: "Bearer " + key,
       "Content-Type": "application/json",

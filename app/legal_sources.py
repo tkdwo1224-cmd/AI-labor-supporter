@@ -10,6 +10,13 @@ from urllib.request import HTTPRedirectHandler, build_opener
 
 
 BASE = "https://www.law.go.kr"
+RESEARCH_SITES = {
+    "law": BASE + "/",
+    "moel": "https://labor.moel.go.kr/",
+    "court": "https://glaw.scourt.go.kr/",
+    "lbox": "https://lbox.kr/v2",
+}
+LOOKUP_TIMEOUT = 9
 SOURCES = {
     "law": (
         "법령",
@@ -123,7 +130,7 @@ class _NoRedirect(HTTPRedirectHandler):
 def _request(action, params):
     try:
         with build_opener(_NoRedirect()).open(
-            BASE + "/DRF/" + action + ".do?" + urlencode(params), timeout=9
+            BASE + "/DRF/" + action + ".do?" + urlencode(params), timeout=LOOKUP_TIMEOUT
         ) as response:
             raw = response.read(5_000_001)
     except HTTPError as exc:

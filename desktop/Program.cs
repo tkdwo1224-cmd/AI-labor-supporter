@@ -328,6 +328,27 @@ static class Desktop
         return new[] { "edge", "chrome" }.FirstOrDefault(id => Browser(id) != null);
     }
 
+    internal static void OpenResearch(string browser, string address)
+    {
+        string exe = Browser(browser);
+        if (exe == null)
+            throw new InvalidOperationException("선택한 브라우저를 찾을 수 없습니다.");
+        Uri url;
+        if (!Uri.TryCreate(address, UriKind.Absolute, out url) || url.Scheme != Uri.UriSchemeHttps ||
+            !String.IsNullOrEmpty(url.UserInfo))
+            throw new ArgumentException("공식 HTTPS 주소가 필요합니다.");
+        string profile = Path.Combine(Program.Root, "browser", "research-" + browser);
+        // Chromium hands subsequent launches with this user-data directory to the existing process.
+        using (var process = Program.Start(
+                   exe, "--user-data-dir=" + Program.Quote(profile) +
+                        " --no-first-run --no-default-browser-check -- " + Program.Quote(url.AbsoluteUri),
+                   false, false))
+        {
+            if (process == null)
+                throw new InvalidOperationException("조사용 브라우저를 시작하지 못했습니다.");
+        }
+    }
+
     internal static string InstallBrowser()
     {
         var installed = FindBrowser();

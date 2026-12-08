@@ -36,7 +36,7 @@ SKILL.md 폴더, Codex Agent TOML, ZIP 또는 공개 GitHub의 단일 도구 링
 
 **노무자문 → 새 자문**에서 임금·근로시간, 연차휴가, 해고·징계를 다룹니다. 법제처 인증값을 설정하거나 공식 원문과 발췌를 등록합니다. 비식별 전송 미리보기를 확인하면 Codex가 별도 세션에서 쟁점 분석, 초안 작성, 독립 검수를 진행합니다. 노무사 승인과 Markdown 출력은 자문 기록에서 진행합니다.
 
-엘박스 사용자는 비식별 검색어를 복사해 사이트에서 직접 검색할 수 있습니다. 판례 사건번호를 공식 API에서 재조회할 수 있습니다. 엘박스 자동 조회는 공급사 권한 확인 단계입니다. [연동 설계](docs/labor-advisory/LBOX_INTEGRATION_DESIGN.md) · [통합 검증](docs/labor-advisory/INTEGRATION_TEST_PLAN.md)
+법제처는 목록을 먼저 보여주고 선택한 자료의 본문을 조회합니다. 조회가 지연되거나 실패하면 전용 Edge·Chrome 창에서 공식 원문을 확인해 등록할 수 있습니다. 엘박스도 같은 조사용 창에서 직접 검색하고, 찾은 사건번호를 법제처에서 재조회할 수 있습니다. 엘박스 자동 조회는 공급사 권한 확인 단계입니다. [연동 설계](docs/labor-advisory/LBOX_INTEGRATION_DESIGN.md) · [통합 검증](docs/labor-advisory/INTEGRATION_TEST_PLAN.md)
 
 ## 빌드와 배포
 

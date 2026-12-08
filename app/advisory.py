@@ -5,11 +5,13 @@ import hmac
 import json
 import re
 import secrets
+import threading
+from time import monotonic
 from uuid import uuid4
 
 import ai
 from connections import protect
-from legal_sources import LawGoKr, SOURCES, legal_date, official_link
+from legal_sources import LOOKUP_TIMEOUT, LawGoKr, SOURCES, legal_date, official_link
 from storage import now
 
 
@@ -78,6 +80,8 @@ class Advisory:
         self.store = store
         self.vault = vault
         self.proof_key = secrets.token_bytes(32)
+        self.source_lock = threading.Lock()
+        self.source_reads = {}
         self.load_schema()
 
     def load_schema(self):
@@ -282,6 +286,7 @@ class Advisory:
         return {"configured": True}
 
     def search(self, d):
+        started = monotonic()
         case = self._editable(d)
         query = _limit(d.get("query"), 100, "비식별 검색어", True)
         if (
@@ -302,6 +307,12 @@ class Advisory:
             result = {"rows": rows}
         except ValueError as exc:
             result = {"rows": [], "error": str(exc)}
+        if monotonic() - started >= LOOKUP_TIMEOUT:
+            return {
+                "rows": [],
+                "error": "법제처 응답 대기 시간이 지났습니다. 전용 창에서 공식 원문을 확인할 수 있습니다.",
+                "case": self.view(self.get(case["id"])),
+            }
         previous = case["status"]
         case["searches"] = (
             case["searches"]
@@ -320,9 +331,40 @@ class Advisory:
 
     def fetch(self, d):
         self.get(d["id"])
+        row = self._fetch_source(d)
+        token = secrets.token_urlsafe(24)
+        with self.source_lock:
+            current = monotonic()
+            self.source_reads = {
+                key: entry
+                for key, entry in self.source_reads.items()
+                if entry[0] > current
+            }
+            if len(self.source_reads) >= 12:
+                self.source_reads.pop(next(iter(self.source_reads)))
+            self.source_reads[token] = (current + 600, d["id"], row)
         return {
-            k: v for k, v in self._fetch_source(d).items() if k != "effective_parts"
+            **{k: v for k, v in row.items() if k != "effective_parts"},
+            "source_token": token,
         }
+
+    def _selected_source(self, d):
+        token = d.get("source_token")
+        if not token:
+            return self._fetch_source(d)
+        with self.source_lock:
+            entry = self.source_reads.get(str(token))
+            if (
+                not entry
+                or entry[0] <= monotonic()
+                or entry[1] != d["id"]
+                or entry[2]["target"] != d.get("target")
+                or entry[2]["document_id"] != d.get("document_id")
+            ):
+                raise ValueError(
+                    "이 원문의 확인 시간이 지났거나 문서가 바뀌었습니다. 원문을 다시 열어 주세요."
+                )
+            return dict(entry[2])
 
     def _fetch_source(self, d):
         row = LawGoKr(self.vault.read().get("law_oc")).fetch(
@@ -368,7 +410,7 @@ class Advisory:
         if len(case["sources"]) >= 12:
             raise ValueError("자문 한 건에 근거를 최대 12개까지 등록할 수 있습니다.")
         if d.get("target"):
-            row = self._fetch_source(d)
+            row = self._selected_source(d)
             verification = "api"
         else:
             if d.get("checked") is not True:

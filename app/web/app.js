@@ -60,6 +60,7 @@ const requestedPage = new URLSearchParams(location.search).get("page");
 if (Object.hasOwn(pages, requestedPage)) view = requestedPage;
 selectedTool = new URLSearchParams(location.search).get("tool") || "";
 let lastNavigation = null;
+let refreshSequence = 0, appliedSequence = 0;
 const today = () => new Date().toLocaleDateString("sv-SE");
 const relativeDate = (d) =>
   d?.length === 10
@@ -111,9 +112,16 @@ function closeDialog() {
   $("#dialog").close();
 }
 async function refresh(force = true) {
+  const sequence = ++refreshSequence;
   const latest = await api("state");
+  if (sequence < appliedSequence) {
+    if (force) render();
+    return;
+  }
+  appliedSequence = sequence;
   const serial = JSON.stringify(latest);
   data = latest;
+  statusHeader();
   const jump = latest.navigation || {};
   if (lastNavigation !== null && jump.nonce && jump.nonce !== lastNavigation) {
     const dest = new URLSearchParams("page=" + jump.page);
@@ -153,28 +161,13 @@ function navigate(id) {
 function heading(title, actions = "") {
   return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
 }
-function taskList(rows) {
+function taskList(rows, reasons = new Map()) {
   return rows.length
-    ? `<div class="list">${rows.map((t) => `<div class="item"><button class="check ${t.status === "done" ? "done" : ""}" data-act="complete" data-id="${E(t.id)}" aria-label="${t.status === "done" ? "다시 열기" : "완료"}"></button><div class="grow"><strong class="${t.status === "done" ? "done-title" : ""}">${E(t.title)}</strong><small>${E(relativeDate(t.due))}${t.status === "waiting" ? " · 회신 대기" : ""}</small></div><button class="iconbtn" data-act="edit" data-id="${E(t.id)}" aria-label="일정 수정">${icon("edit")}</button></div>`).join("")}</div>`
+    ? `<div class="list">${rows.map((t) => `<div class="item"><button class="check ${t.status === "done" ? "done" : ""}" data-act="complete" data-id="${E(t.id)}" aria-label="${t.status === "done" ? "다시 열기" : "완료"}"></button><div class="grow"><strong class="${t.status === "done" ? "done-title" : ""}">${E(t.title)}</strong><small>${E(relativeDate(t.due))}${t.status === "waiting" ? " · 회신 대기" : ""}</small>${reasons.has(t.id) ? `<small class="reason">${E(reasons.get(t.id))}</small>` : ""}</div><button class="iconbtn" data-act="edit" data-id="${E(t.id)}" aria-label="일정 수정">${icon("edit")}</button></div>`).join("")}</div>`
     : empty("표시할 업무가 없습니다.");
 }
 function awaitingNotionPage(s) {
-  return s === "Notion" && data.notion?.account && !data.connections.Notion;
-}
-function serviceList() {
-  return ["Gmail", "네이버", "다음", "Notion"]
-    .map((s) => {
-      const sync = data.settings["sync_" + s] || {};
-      return `<div class="service ${data.connections[s] && !sync.error ? "on" : ""}"><div class="grow">${E(s)}</div><small>${E(sync.error ? "확인 필요" : data.connections[s] ? relativeDate(sync.at) : awaitingNotionPage(s) ? "계정 인증됨 · 페이지 설정" : "미연결")}</small></div>`;
-    })
-    .join("");
-}
-function home() {
-  const open = data.tasks.filter((t) => t.status !== "done"),
-    day = today(),
-    due = open.filter((t) => t.due && t.due.slice(0, 10) <= day),
-    waiting = open.filter((t) => t.status === "waiting");
-  return `<p class="eyebrow">${new Date().toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric", weekday: "long" })}</p>${heading("오늘", btn("new", icon("plus") + " 일정 추가", "primary"))}<div class="focus"><img class="peticon" src="/icon.svg" alt=""><div><strong>${due.length ? "오늘 챙길 업무 " + due.length + "건" : "오늘 챙길 업무가 없습니다"}</strong><p>${open.length ? "진행 중 " + open.length + "건 · 회신 대기 " + waiting.length + "건" : "일정을 추가하거나 수신함에서 할 일을 가져오세요."}</p></div></div><div class="splitgrid"><section class="card"><div class="sectionhead first"><h2>오늘과 지난 일정</h2><span class="stat">${due.length}</span></div>${taskList(due.slice(0, 8))}</section><section class="card"><h2>연결 상태</h2>${serviceList()}<div class="space">${btn("settings", "연동 설정")}</div></section></div><div class="sectionhead"><h2>다음 일정</h2>${btn("calendar", "전체 보기", "iconbtn")}</div>${taskList(open.filter((t) => t.due && t.due.slice(0, 10) > day).slice(0, 4))}`;
+  return s === "Notion" && data.notion?.account && !data.notion.has_saved && !data.connections.Notion;
 }
 function calendar() {
   const day = today(),
@@ -212,14 +205,15 @@ function inbox() {
   );
 }
 function chat() {
+  const memos = new Map(data.memos.map(m => [m.message_id, m]));
   const list = data.messages
     .map(
       (m) =>
-        `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${E(m.body)}</div>`,
+        `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${m.role === "assistant" ? '<img class="chat-pet" src="/haru.png" alt="하루 비서">' : ""}${E(m.body)}</div>${memos.has(m.id) ? memoControls(memos.get(m.id)) : ""}`,
     )
     .join("");
   return (
-    heading("채팅") +
+    heading("채팅", btn("memo-list", "메모 보기")) +
     `<label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
       .filter((t) => t.enabled)
       .map(
@@ -290,6 +284,7 @@ function settings() {
       [
         ["codex", "Codex 라이트"],
         ["dark", "Codex 다크"],
+        ["desk", "하루 데스크"],
       ],
       s.theme || "codex",
     )}</select></label></div><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
@@ -299,7 +294,7 @@ function settings() {
       ],
       s.engine || "Codex",
     )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section>
-<section class="card"><h2>계정과 연동</h2>${["Gmail", "네이버", "다음", "Notion", "Claude"].map((x) => `<div class="item"><div class="grow"><strong>${x}</strong><small>${data.connections[x] ? (x === "Claude" ? "키 저장됨" : "연결 확인됨") : awaitingNotionPage(x) ? "계정 인증됨 · 페이지 설정" : "미연결"} ${E((s["sync_" + x] || {}).error || "")}</small></div>${btn("connect", "연결 설정", "secondary", x)}</div>`).join("")}<div class="item"><div class="grow"><strong>Codex CLI</strong><small>${data.codex ? "설치됨" : "설치 필요"}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "로그인" : "설치")}</div></section>
+<section class="card"><h2>계정과 연동</h2>${["Gmail", "네이버", "다음", "Notion", "Claude"].map((x) => `<div class="item"><div class="grow"><strong>${x}</strong><small>${data.connections[x] ? (x === "Claude" ? "키 저장됨" : "연결 확인됨") : awaitingNotionPage(x) ? "계정 인증됨 · 페이지 설정" : "미연결"} ${E((s["sync_" + x] || {}).error || "")}</small></div>${btn("connect", "연결 설정", "secondary", x)}</div>`).join("")}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "로그인" : "설치")}</div></section>
 <section class="card"><h2>업데이트와 백업</h2><p class="muted">현재 버전 ${E(data.version)} · ${E(data.update.message || "GitHub 정식 배포 채널")}</p><div class="actions space">${btn("update", "업데이트 확인")}${btn("backup", "암호화 백업")}${btn("restore", "백업 복원")}</div></section></div>`
   );
 }
@@ -314,16 +309,16 @@ function opts(pairs, v) {
 function render() {
   if (!data) return;
   document.documentElement.dataset.theme = data.settings.theme || "codex";
-  $("#rail").innerHTML = Object.entries(pages)
+  $("#rail").innerHTML = '<div class="rail-brand"><img src="/haru-face.png" width="34" height="34" alt=""><strong>하루 비서</strong></div>' + Object.entries(pages)
     .map(
       ([k, s]) =>
         (k === "tools" ? '<span class="split"></span>' : "") +
-        `<button title="${s}" aria-label="${s}" aria-current="${k === view ? "page" : "false"}" class="${k === view ? "active" : ""} ${k === "settings" ? "bottom" : ""}" data-act="nav" data-id="${k}">${icon(k)}</button>`,
+        `<button title="${s}" aria-label="${s}" aria-current="${k === view ? "page" : "false"}" class="${k === view ? "active" : ""} ${k === "settings" ? "bottom" : ""}" data-act="nav" data-id="${k}">${icon(k)}<span class="nav-label">${s}</span></button>`,
     )
     .join("");
   $("#local").textContent = "내 PC  ·  v" + data.version;
   $("#page").innerHTML = {
-    home,
+    home: dashboardHome,
     calendar,
     advisory: advicePage,
     inbox,
@@ -597,6 +592,24 @@ document.addEventListener("click", async (ev) => {
     if (a.startsWith("adv-")) await adviceAction(a.slice(4), id);
     else if (a === "nav") navigate(id);
     else if (a === "close") closeDialog();
+    else if (a === "account-overview") accountOverview();
+    else if (a === "codex.check" || a === "news.refresh") {
+      await api(a);
+      await refresh();
+    } else if (a === "memo-list") {
+      await refresh(false);
+      memoList();
+    }
+    else if (a === "memo-edit") {
+      const memo = data.memos.find(m => String(m.message_id) === id);
+      if (memo) dialog("메모 수정", `<form id="memoform" class="stack"><input type="hidden" name="id" value="${E(id)}"><label for="memo-body">업무 메모</label><textarea id="memo-body" name="body" required maxlength="1000">${E(memo.body)}</textarea><button class="primary">저장</button></form>`);
+    } else if (a === "memo-delete") {
+      const inList = Boolean($("#dialog[open] #memo-list"));
+      await api("memo.delete", { id });
+      await refresh();
+      if (inList) memoList();
+      toast("메모를 취소했습니다.");
+    }
     else if (["settings", "calendar"].includes(a)) navigate(a);
     else if (a === "new") taskDialog();
     else if (a === "edit") taskDialog(t);
@@ -640,6 +653,7 @@ document.addEventListener("click", async (ev) => {
       toast("자료를 가져오고 있습니다.");
       const x = await api("connection.sync", { service: id });
       await refresh();
+      if ($("#account-overview")) accountOverview();
       toast(x.count + "건을 확인했습니다.");
     } else if (a === "item") await showItem(id);
     else if (a === "summarize") {
@@ -767,23 +781,30 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
   const f = e.target,
+    formId = f.getAttribute("id") || "",
     d = Object.fromEntries(new FormData(f)),
     b = f.querySelector("button[type=submit],button:not([type])");
   if (b) b.disabled = true;
   working = true;
   try {
-    if (f.id.startsWith("advisor-")) {
+    if (formId.startsWith("advisor-")) {
       await submitAdvice(f, d);
       return;
     }
-    if (f.getAttribute("id") === "taskform") {
+    if (formId === "memoform") {
+      await api("memo.update", d);
+      await refresh();
+      closeDialog();
+      toast("메모를 수정했습니다.");
+    }
+    if (formId === "taskform") {
       if (!d.id) delete d.id;
       await api("task.save", d);
       closeDialog();
       await refresh();
       toast("저장했습니다.");
     }
-    if (f.getAttribute("id") === "toolopts") {
+    if (formId === "toolopts") {
       await api("tool.options", {
         id: d.id,
         pet: f.pet.checked,
@@ -793,18 +814,18 @@ document.addEventListener("submit", async (e) => {
       closeDialog();
       await refresh();
     }
-    if (f.getAttribute("id") === "prefs") {
+    if (formId === "prefs") {
       await api("settings", { ...d, file_contents: f.file_contents.checked });
       formDirty = false;
       await refresh();
       toast("설정을 저장했습니다.");
     }
-    if (f.id === "notion-auth") {
+    if (formId === "notion-auth") {
       const account = await api("notion.authenticate", { token: d.token });
       await refresh();
       if (f.isConnected && $("#dialog").open) notionDialog(account);
     }
-    if (f.id === "notion-source") {
+    if (formId === "notion-source") {
       const choice = f.querySelector("#notion-select")?.selectedOptions[0];
       if (!d.notion_id) return;
       const r = await api("connection.save", {
@@ -816,7 +837,7 @@ document.addEventListener("submit", async (e) => {
       if (f.isConnected && $("#dialog").open) closeDialog();
       toast("Notion 페이지 접근 확인 · " + r.count + "건을 가져왔습니다.");
     }
-    if (f.getAttribute("id") === "credform") {
+    if (formId === "credform") {
       if (b) b.textContent = "연결 확인 중…";
       const r = await api("connection.save", d);
       await refresh();
@@ -834,13 +855,13 @@ document.addEventListener("submit", async (e) => {
         );
       }
     }
-    if (f.getAttribute("id") === "urlform") await analyze([], d.url.trim());
-    if (f.getAttribute("id") === "searchform") {
+    if (formId === "urlform") await analyze([], d.url.trim());
+    if (formId === "searchform") {
       searchResults = await api("search", { q: d.term });
       render();
       $("#searchform input").value = d.term;
     }
-    if (f.getAttribute("id") === "askform") {
+    if (formId === "askform") {
       const input = $("#ask"),
         text = input.value.trim();
       if (!text || chatPending) return;
@@ -849,8 +870,16 @@ document.addEventListener("submit", async (e) => {
       lastAction = null;
       navigate("chat");
       try {
-        const result = await api("chat", { text, tool: selectedTool });
+        const old = JSON.parse(sessionStorage.getItem("chat-retry") || "null");
+        const request = old?.text === text && old?.tool === selectedTool ? old :
+          {text, tool: selectedTool, request_id: crypto.randomUUID()};
+        sessionStorage.setItem("chat-retry", JSON.stringify(request));
+        const result = await api("chat", request);
+        sessionStorage.removeItem("chat-retry");
         lastAction = result.action || null;
+      } catch (err) {
+        if ($("#ask") && !$("#ask").value) $("#ask").value = text;
+        throw err;
       } finally {
         chatPending = "";
         await refresh();
@@ -864,7 +893,7 @@ document.addEventListener("submit", async (e) => {
     if (b) {
       b.disabled = false;
       if (
-        f.getAttribute("id") === "credform" &&
+        formId === "credform" &&
         b.textContent === "연결 확인 중…"
       )
         b.textContent = "다시 시도";

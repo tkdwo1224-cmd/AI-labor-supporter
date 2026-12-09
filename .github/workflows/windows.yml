@@ -31,6 +31,16 @@ jobs:
         with:
           name: windows-x64
           path: dist/
+      - name: Build the separate Windows pilot ZIP
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        run: ./scripts/build.ps1 -Pilot -OutputDirectory (Join-Path $env:RUNNER_TEMP 'pilot')
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: windows-x64-pilot
+          path: ${{ runner.temp }}/pilot/AI-Labor-Supporter-Windows-x64.zip
+          if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build

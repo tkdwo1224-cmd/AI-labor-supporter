@@ -4,9 +4,10 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>하루 비서 · AI Labor Supporter</title>
-    <link rel="icon" href="/icon.svg" />
+    <link rel="icon" href="/haru-face.png" />
     <link rel="stylesheet" href="/app.css" />
     <script src="/advisory.js" defer></script>
+    <script src="/dashboard.js" defer></script>
     <script src="/app.js" defer></script>
   </head>
   <body>
@@ -14,8 +15,8 @@
     <nav id="rail" aria-label="탐색"></nav>
     <main>
       <header class="bar">
-        <div class="brand"><span class="brand-dot"></span>하루 비서</div>
-        <span id="local"></span>
+        <div class="brand"><img src="/haru-face.png" width="26" height="26" alt="">하루 비서</div>
+        <div class="bar-end"><div id="health" aria-label="연결 상태"></div><span id="local"></span></div>
       </header>
       <div id="page" tabindex="-1"></div>
       <div id="composer"></div>

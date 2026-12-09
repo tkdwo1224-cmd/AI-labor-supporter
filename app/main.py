@@ -15,6 +15,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import ai
+from dashboard import Dashboard
 from advisory import Advisory, CATEGORIES, TERMS
 from connections import Connections
 import inventory
@@ -35,6 +36,7 @@ class App:
     def __init__(self, folder):
         self.store = Store(folder)
         self.conn = Connections(self.store)
+        self.dashboard = Dashboard(self.store)
         self.advisory = Advisory(self.store, self.conn.vault)
         self.pending = {}
         self.petter = queue.Queue()
@@ -53,9 +55,12 @@ class App:
 
     def state(self):
         opts = self.store.settings()
+        tasks = self.store.tasks()
         return {
             "version": VERSION,
-            "tasks": self.store.tasks(),
+            "tasks": tasks,
+            "dashboard": self.dashboard.view(tasks),
+            "memos": self.store.listing("memos"),
             "inbox": self.store.listing("inbox"),
             "tools": self.store.listing("tools"),
             "messages": self.store.listing("messages"),
@@ -214,6 +219,18 @@ class App:
             if not text:
                 raise ValueError("질문을 입력해 주세요.")
             tid = d.get("tool")
+            token = d.get("request_id")
+            if token is not None:
+                if not isinstance(token, str) or not 1 <= len(token) <= 80:
+                    raise ValueError("메시지 전송 ID를 확인해 주세요.")
+                with self.store.db() as c:
+                    previous = c.execute("""SELECT u.body AS original,a.body AS answer,r.action,r.tool
+                        FROM chat_requests r JOIN messages u ON u.id=r.user_id
+                        JOIN messages a ON a.id=r.reply_id WHERE r.token=?""", (token,)).fetchone()
+                if previous:
+                    if previous["original"] != text or previous["tool"] != (tid or ""):
+                        raise ValueError("다른 메시지에 사용된 전송 ID입니다.")
+                    return {"answer": previous["answer"], "action": json.loads(previous["action"])}
             instruction = ""
             if tid:
                 with self.store.db() as c:
@@ -242,7 +259,11 @@ class App:
                 "실행했다고 말하지 말고 JSON 한 개 {answer,action,title,id,due}를 반환한다. "
                 "action은 create/update/delete, id는 기존 일정 ID, due는 ISO 로컬 날짜시간이다. "
                 'PC 파일 찾기 요청은 {answer,action:"search",query:"찾을 파일의 핵심 단어"} JSON으로 답한다. '
-                "일반 질문은 평문으로 답한다. 이 목록과 제공된 자료만 사용한다.\n일정: "
+                "모든 답변은 JSON 객체로 반환한다. 일반 질문도 answer 필드에 답하고 action은 null이다. "
+                "추가 필드 memo는 null 또는 {body,quote}다. 현재 사용자 메시지에 명시된 업무 결정, "
+                "할 일, 기억 요청만 한 줄로 요약해 body에 넣고 근거가 되는 사용자 원문을 quote에 그대로 넣는다. "
+                "일반 질문, 인사, 가정, 검색 요청, 네 답변이나 과거 대화만으로는 메모를 만들지 않는다. "
+                "한 메시지에 여러 업무가 있으면 하나의 메모에 함께 정리한다.\n일정: "
                 + json.dumps(tasks, ensure_ascii=False)
                 + "\n최근 대화: "
                 + json.dumps(
@@ -255,8 +276,16 @@ class App:
             )
             reply = ai.ask(prompt, self.store.folder)
             action = None
+            memo = None
             try:
                 parsed = ai.json_object(reply)
+                candidate = parsed.get("memo")
+                if isinstance(candidate, dict):
+                    quote, body = candidate.get("quote"), candidate.get("body")
+                    if isinstance(body, str) and isinstance(quote, str) and quote.strip() and quote.strip() in text:
+                        memo = body.strip()[:1000] or None
+                if isinstance(parsed.get("answer"), str) and parsed["answer"].strip():
+                    reply = parsed["answer"].strip()
                 if parsed.get("action") in ("create", "update", "delete"):
                     action = {
                         k: str(parsed.get(k, ""))
@@ -270,10 +299,14 @@ class App:
             except ValueError:
                 pass
             with self.store.db() as c:
-                c.executemany(
-                    "INSERT INTO messages(role,body,at) VALUES(?,?,?)",
-                    [("user", text, now()), ("assistant", reply, now())],
-                )
+                insert = "INSERT INTO messages(role,body,at) VALUES(?,?,?)"
+                user_id = c.execute(insert, ("user", text, now())).lastrowid
+                reply_id = c.execute(insert, ("assistant", reply, now())).lastrowid
+                if memo:
+                    c.execute("INSERT INTO memos VALUES(?,?,?)", (user_id, memo, now()))
+                if token:
+                    c.execute("INSERT INTO chat_requests VALUES(?,?,?,?,?)",
+                              (token, user_id, reply_id, json.dumps(action), tid or ""))
             return {"answer": reply, "action": action}
         finally:
             self.chat_lock.release()
@@ -352,6 +385,24 @@ class App:
         s = self.store
         if op == "state":
             return self.state()
+        if op in ("native.auth_changed", "codex.check"):
+            self.dashboard.recheck_auth()
+            return {}
+        if op == "news.refresh":
+            self.dashboard.refresh_news(force=True)
+            return {}
+        if op == "memo.update":
+            body = str(d.get("body", "")).strip()
+            if not 1 <= len(body) <= 1000:
+                raise ValueError("메모는 1~1000자로 입력해 주세요.")
+            with s.db() as c:
+                if not c.execute("UPDATE memos SET body=? WHERE message_id=?", (body, d["id"])).rowcount:
+                    raise ValueError("취소된 메모입니다.")
+            return {}
+        if op == "memo.delete":
+            with s.db() as c:
+                c.execute("DELETE FROM memos WHERE message_id=?", (d["id"],))
+            return {}
         if op == "task.save":
             return {"id": s.save_task(d)}
         if op == "task.delete":
@@ -372,7 +423,7 @@ class App:
                     v
                     not in {
                         "browser": ["edge", "chrome"],
-                        "theme": ["codex", "dark"],
+                        "theme": ["codex", "dark", "desk"],
                         "engine": ["Codex", "Claude"],
                     }[k]
                 ):
@@ -575,6 +626,7 @@ class App:
                     if required - names or restored.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                         raise ValueError("정상적인 업무 비서 백업이 아닙니다.")
                     restored.backup(target)
+                s.load_schema()
                 s.set("search_folder", "")
                 self.advisory.load_schema()
         else:
@@ -635,6 +687,9 @@ def run():
                 "/": "index.html",
                 "/app.js": "app.js",
                 "/advisory.js": "advisory.js",
+                "/dashboard.js": "dashboard.js",
+                "/haru.png": "haru.png",
+                "/haru-face.png": "haru-face.png",
                 "/app.css": "app.css",
                 "/icon.svg": "icon.svg",
             }
@@ -707,6 +762,7 @@ def run():
     os.replace(tmp, ready)
     if not args.no_background:
         threading.Thread(target=app.background, daemon=True).start()
+        threading.Thread(target=app.dashboard.run, daemon=True).start()
     server.serve_forever()
 
 

@@ -27,6 +27,9 @@ class Store:
         self.folder = Path(folder)
         self.folder.mkdir(parents=True, exist_ok=True)
         self.path = self.folder / "assistant.sqlite3"
+        self.load_schema()
+
+    def load_schema(self):
         with self.db() as c:
             c.executescript("""
                 PRAGMA journal_mode=WAL;
@@ -39,6 +42,10 @@ class Store:
                 CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,provider TEXT,title TEXT,body TEXT,
                     origin TEXT,updated TEXT,summary TEXT DEFAULT '',suggestion TEXT DEFAULT '');
                 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,role TEXT,body TEXT,at TEXT);
+                CREATE TABLE IF NOT EXISTS chat_requests(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
+                    reply_id INTEGER NOT NULL, action TEXT NOT NULL, tool TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS memos(message_id INTEGER PRIMARY KEY, body TEXT NOT NULL, at TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS dashboard_cache(name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS tools(id TEXT PRIMARY KEY,name TEXT,kind TEXT,
                     instructions TEXT,analysis TEXT,enabled INTEGER,digest TEXT,origin TEXT,added TEXT);
                 CREATE TABLE IF NOT EXISTS tool_history(tool_id TEXT,digest TEXT,payload TEXT,
@@ -184,6 +191,7 @@ class Store:
 
     def listing(self, table):
         queries = {
+            "memos": "SELECT message_id,body,at FROM memos ORDER BY message_id DESC",
             "inbox": "SELECT id,provider,title,origin,updated,summary,suggestion FROM inbox ORDER BY updated DESC LIMIT 250",
             "messages": "SELECT * FROM (SELECT * FROM messages ORDER BY id DESC LIMIT 100) ORDER BY id",
             "tools": """SELECT t.id,t.name,t.kind,t.analysis,t.enabled,t.digest,t.origin,t.added,

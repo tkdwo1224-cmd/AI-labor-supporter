@@ -13,6 +13,9 @@
   --inverse: #fff;
   --shadow: 0 6px 26px #161b2710;
   --radius: 15px;
+  --brief-bg: #edf1f4;
+  --brief-ink: #283946;
+  --brief-rule: #bac8d1;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -28,6 +31,27 @@
   --selected: #353a41;
   --inverse: #191b21;
   --shadow: 0 6px 26px #0003;
+  --brief-bg: #29333b;
+  --brief-ink: #e1eaf0;
+  --brief-rule: #657888;
+}
+:root[data-theme="desk"] {
+  color-scheme: light;
+  --bg: #fbf8f2;
+  --rail: #eee8dd;
+  --surface: #f3eee5;
+  --card: #fffdf9;
+  --ink: #392c25;
+  --muted: #716456;
+  --line: #e2d9ca;
+  --accent: #875634;
+  --tint: #f4e8d9;
+  --selected: #dfd3c2;
+  --inverse: #fffaf2;
+  --shadow: 0 6px 24px #4c39200d;
+  --brief-bg: #eee0c9;
+  --brief-ink: #493725;
+  --brief-rule: #c6a985;
 }
 * {
   box-sizing: border-box;
@@ -145,6 +169,10 @@ main {
   flex-direction: column;
 }
 .bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: var(--bg);
   height: 66px;
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -153,6 +181,41 @@ main {
   padding: 0 clamp(20px, 5vw, 72px);
   color: var(--muted);
   font-size: 12px;
+}
+.bar-end, #health, .memo {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.bar-end { flex-wrap: wrap; justify-content: flex-end; }
+.health {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--line); border-radius: 16px;
+  background: var(--card); color: var(--ink); padding: 5px 9px; font-size: 12px;
+}
+.health::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.health.online::before { background: #338062; }
+.health.needs::before { background: #b07429; }
+.daily img { flex: none; object-fit: contain; }
+.daily h2, .feeds h3 { margin: 0; }
+.daily p { line-height: 1.6; }
+.feeds { min-width: 0; }
+.headline { display: grid; gap: 4px; padding: 12px 0; color: var(--ink); border-bottom: 1px solid var(--line); text-decoration: none; }
+.headline:hover strong { text-decoration: underline; }
+.headline small, .feeds summary, .memo small, .upcoming summary { color: var(--muted); font-size: 12px; }
+.feeds details, .upcoming { margin-top: 12px; }
+.feeds summary, .upcoming summary { cursor: pointer; }
+.feeds li { font-size: 12px; margin-bottom: 4px; }
+.memo { padding: 9px 12px; border-left: 3px solid var(--accent); background: var(--tint); margin-block: 8px; font-size: 13px; }
+.memo .grow { white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-pet { width: 34px; height: 34px; object-fit: contain; margin-right: 9px; vertical-align: middle; }
+@media (max-width: 660px) {
+  .bar { height: auto; min-height: 60px; gap: 6px; flex-wrap: wrap; }
+  .bar-end { gap: 3px; }
+  #health { flex-wrap: wrap; gap: 3px; }
+  #local { display: none; }
+  .health { font-size: 11px; padding: 4px 6px; }
+  .daily img { width: 56px; height: 56px; }
 }
 .brand {
   font-weight: 700;
@@ -163,13 +226,7 @@ main {
   align-items: center;
   gap: 9px;
 }
-.brand-dot {
-  width: 11px;
-  height: 11px;
-  background: var(--ink);
-  border-radius: 3px;
-  transform: rotate(-8deg);
-}
+.brand img { object-fit: contain; }
 #page,
 #composer {
   width: min(100%, 1080px);
@@ -292,16 +349,6 @@ small,
   gap: 16px;
   align-items: center;
   margin-bottom: 24px;
-}
-.peticon {
-  height: 54px;
-  width: 54px;
-  flex: none;
-}
-.focus strong {
-  display: block;
-  font-size: 18px;
-  letter-spacing: -0.04em;
 }
 .focus p {
   color: var(--muted);
@@ -612,11 +659,67 @@ a {
     padding: 14px;
     margin-bottom: 13px;
   }
-  .peticon {
-    width: 42px;
-    height: 42px;
-  }
   .splitgrid {
     gap: 13px;
   }
+}
+
+.rail-brand, .nav-label { display: none; }
+#rail { overflow-y: auto; }
+#rail button { flex-shrink: 0; }
+#rail button.active::after { background: var(--accent); }
+.focus.daily {
+  position: relative;
+  justify-content: space-between;
+  gap: clamp(12px, 3vw, 34px);
+  padding: 15px clamp(17px, 3vw, 34px);
+  margin-bottom: 18px;
+  color: var(--brief-ink);
+  background: var(--brief-bg);
+  border: 1px solid var(--brief-rule);
+  border-radius: var(--radius);
+}
+.daily > div { min-width: 0; }
+.daily h2 { color: var(--brief-ink); font-size: 14px; margin: 0 0 7px; }
+.daily p { font-size: clamp(16px, 1.6vw, 20px); font-weight: 600; line-height: 1.55; color: inherit; overflow-wrap: anywhere; }
+.agenda { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px clamp(16px, 2.5vw, 28px); }
+.agenda > .sectionhead { margin: 0 0 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.agenda .list { border: 0; }
+.agenda .item { padding: 11px 0; }
+.agenda .reason { color: var(--accent); }
+.agenda .empty { background: transparent; padding: 12px 0; }
+.feeds h3 { display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.feeds h3 .ico { width: 17px; height: 17px; color: var(--accent); }
+.feeds strong, .agenda .grow { overflow-wrap: anywhere; }
+.feeds li { line-height: 1.7; }
+.headline { padding-block: 14px; }
+.feeds .headline:last-of-type { border-bottom-color: transparent; }
+@media (min-width: 960px) {
+  #rail { width: 180px; padding: 5px 12px 15px; gap: 4px; align-items: stretch; }
+  main { margin-left: 180px; }
+  .rail-brand { display: flex; align-items: center; gap: 8px; min-height: 58px; margin: 0 6px 13px; font-size: 17px; letter-spacing: -0.055em; }
+  #rail button { display: flex; align-items: center; justify-content: start; gap: 12px; width: 100%; height: 42px; padding: 0 13px; border-radius: 10px; }
+  #rail .ico { width: 19px; height: 19px; }
+  #rail .nav-label { display: inline; font-weight: 550; }
+  #rail .split { width: auto; margin: 10px; }
+  #rail button.active::after { top: 50%; right: 12px; width: 5px; height: 5px; border: 0; transform: translateY(-50%); }
+  .bar .brand { display: none; }
+  .bar-end { width: 100%; }
+  #local { order: -1; margin-right: auto; }
+  #page, #composer { width: min(100%, 1220px); }
+}
+@media (max-width: 700px) {
+  .bar { height: auto; min-height: 54px; padding-block: 6px; }
+  .focus.daily { padding: 15px; }
+  .daily img { width: 65px; height: 74px; }
+  .daily p { font-size: 15px; }
+  .health { white-space: nowrap; }
+}
+@media (max-width: 470px) {
+  .bar .brand { display: none; }
+  .bar-end { width: 100%; }
+  .bar { padding-inline: 8px; }
+  .health { font-size: 10.5px; }
+  .daily img { width: 49px; height: 59px; }
+  .agenda > .sectionhead { flex-wrap: wrap; }
 }

@@ -84,6 +84,7 @@ class SetupForm : Form
 class Pet : Form
 {
     NotifyIcon tray = new NotifyIcon();
+    readonly Image mascot = Image.FromFile(Path.Combine(Path.GetDirectoryName(Program.Installed), "app", "web", "haru.png"));
     System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
     string browser = "edge", theme = "codex", popupBrowser = "";
     Point dragStart, start;
@@ -145,7 +146,7 @@ class Pet : Form
         {
             if (e.Button != MouseButtons.Left)
                 return;
-            dragStart = Cursor.Position;
+            dragStart = PointToScreen(e.Location);
             start = Location;
             moved = false;
             dragging = true;
@@ -154,7 +155,7 @@ class Pet : Form
         {
             if (!dragging)
                 return;
-            Point p = Cursor.Position;
+            Point p = PointToScreen(e.Location);
             int dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
             if (Math.Abs(dx) + Math.Abs(dy) > 4)
                 moved = true;
@@ -183,6 +184,7 @@ class Pet : Form
             poll.Stop();
             tray.Visible = false;
             tray.Dispose();
+            mascot.Dispose();
             poll.Dispose();
         };
     }
@@ -191,22 +193,11 @@ class Pet : Form
         base.OnPaint(e);
         var g = e.Graphics;
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        bool dark = theme == "dark";
-        using (var bg = new SolidBrush(dark ? Color.FromArgb(47, 52, 65) : Color.FromArgb(232, 236, 247)))
-            g.FillEllipse(bg, 2, 2, 56, 56);
-        using (var b = new SolidBrush(dark ? Color.FromArgb(216, 222, 242) : Color.FromArgb(40, 42, 48)))
-        {
-            Point[] pts = { new Point(12, 29), new Point(17, 29), new Point(17, 21), new Point(23, 21),
-                            new Point(23, 17), new Point(39, 17), new Point(39, 21), new Point(46, 21),
-                            new Point(46, 28), new Point(50, 28), new Point(50, 44), new Point(45, 44),
-                            new Point(45, 50), new Point(39, 50), new Point(39, 46), new Point(25, 46),
-                            new Point(25, 50), new Point(18, 50), new Point(18, 44), new Point(12, 44) };
-            g.FillPolygon(b, pts);
-        }
-        var eye = dark ? Brushes.Black : Brushes.White;
-        g.FillRectangle(eye, 22, 29, 4, 6);
-        g.FillRectangle(eye, 36, 29, 4, 6);
-        g.FillRectangle(eye, 28, 38, 6, 2);
+        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+        var color = theme == "desk" ? Color.FromArgb(237, 223, 202) : Color.FromArgb(233, 237, 241);
+        using (var bg = new SolidBrush(theme == "dark" ? Color.FromArgb(52, 55, 62) : color))
+            g.FillEllipse(bg, 2, 2, 58, 58);
+        g.DrawImage(mascot, 3, 2, 56, 58);
     }
     void Popup(string page = "home")
     {
@@ -354,6 +345,7 @@ class Pet : Form
             if (a == "install-codex")
             {
                 await Task.Run((Action)Desktop.InstallCodex);
+                Program.Call("native.auth_changed");
                 Program.Report("Codex CLI 설치를 확인했습니다.");
             }
             if (a == "codex-login" && !loginActive)
@@ -370,6 +362,7 @@ class Pet : Form
                 finally
                 {
                     loginActive = false;
+                    Program.Call("native.auth_changed");
                 }
             }
             if (a == "backup" || a == "restore")

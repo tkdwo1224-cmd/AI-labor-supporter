@@ -1,4 +1,4 @@
-param([string]$RuntimeZip, [string]$OutputDirectory)
+param([string]$RuntimeZip, [string]$OutputDirectory, [switch]$Pilot)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $version=(Get-Content -Raw -LiteralPath (Join-Path $repo 'VERSION')).Trim()
@@ -33,6 +33,8 @@ try {
   $opts=@('/nologo','/target:winexe','/platform:x64','/optimize+','/utf8output','/codepage:65001',('/out:'+$exe),('/resource:'+$zip+',bundle.zip'),('/resource:'+(Join-Path $repo 'VERSION')+',version'))
   $opts+=@($refs | ForEach-Object {'/r:'+$_})
   $opts+=@(Get-ChildItem -LiteralPath (Join-Path $repo 'desktop') -Filter '*.cs' | ForEach-Object {$_.FullName})
+  $opts+=('/win32icon:'+(Join-Path $repo 'desktop/haru.ico'))
+  if($Pilot){$opts+='/define:PILOT'}
   $opts+=$asm
   & $csc @opts
   if($LASTEXITCODE){throw 'Windows launcher build failed'}
@@ -45,6 +47,13 @@ try {
     try {
       $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$exe,'AI-Labor-Supporter-Setup.exe',[IO.Compression.CompressionLevel]::NoCompression)
       $guide=Join-Path $PSScriptRoot 'START-HERE.txt'
+      if($Pilot){
+        $guide=Join-Path $tmp 'START-HERE.txt'
+        $intro="하루 비서 v$version 시범판"+[Environment]::NewLine+
+          "기존 시범판을 실행 중이면 펫을 우클릭해 '끝내기'를 선택한 뒤 설치 파일을 실행하세요."+[Environment]::NewLine+
+          "시범판 데이터는 %LOCALAPPDATA%\AI Labor Supporter Pilot 폴더에 보관합니다."+[Environment]::NewLine+[Environment]::NewLine
+        [IO.File]::WriteAllText($guide,$intro+[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'START-HERE.txt')),$utf8)
+      }
       $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$guide,'START-HERE.txt')
     } finally { $archive.Dispose() }
     Move-Item -LiteralPath $archivePath -Destination $distribution -Force

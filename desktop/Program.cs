@@ -140,6 +140,7 @@ static class Program
             };
         info.EnvironmentVariables["SUPPORTER_TOKEN"] = Token;
         info.EnvironmentVariables["SUPPORTER_NATIVE"] = Native;
+        info.EnvironmentVariables["SUPPORTER_ROOT"] = Root;
         Server = Process.Start(info);
         var errors = new StringBuilder();
         Server.ErrorDataReceived += (sender, e) =>
@@ -193,6 +194,11 @@ static class Program
         string smoke = One(args, "--self-test");
         Testing = smoke != null;
         string custom = Environment.GetEnvironmentVariable("SUPPORTER_ROOT");
+#if PILOT
+        if (String.IsNullOrEmpty(custom))
+            custom = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                  "AI Labor Supporter Pilot");
+#endif
         SkipStartup = Testing || !String.IsNullOrEmpty(custom);
         Root = Path.GetFullPath(smoke ?? custom ??
                                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

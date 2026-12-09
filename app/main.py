@@ -42,6 +42,7 @@ class App:
         self.petter = queue.Queue()
         self.research_requests = {}
         self.ready_update = None
+        self.pilot = os.environ.get("SUPPORTER_UPDATE_CHANNEL") == "pilot"
         self.lock = threading.Lock()
         self.chat_lock = threading.Lock()
         self.update_lock = threading.Lock()
@@ -73,9 +74,13 @@ class App:
         }
 
     def update_view(self):
+        if self.pilot:
+            return {"state": "pilot", "message": "시범판을 갱신하려면 새 시범판 ZIP의 설치 파일을 실행하세요."}
         return {k: v for k, v in (self.ready_update or {}).items() if k != "path"}
 
     def check_update(self):
+        if self.pilot:
+            return self.update_view()
         if not self.update_lock.acquire(False):
             return self.update_view()
         key = HERE / "release-public.json"
@@ -88,6 +93,8 @@ class App:
         return self.update_view()
 
     def apply_update(self, *, background=False):
+        if self.pilot:
+            raise ValueError(self.update_view()["message"])
         with self.lock:
             if self.busy > (0 if background else 1):
                 return {"message": "진행 중인 작업이 끝나면 적용합니다."}

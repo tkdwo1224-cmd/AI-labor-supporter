@@ -121,6 +121,7 @@ async function refresh(force = true) {
   appliedSequence = sequence;
   const serial = JSON.stringify(latest);
   data = latest;
+  if (data.update.state === "pilot") document.title = "하루 비서 시범판 · AI Labor Supporter";
   statusHeader();
   const jump = latest.navigation || {};
   if (lastNavigation !== null && jump.nonce && jump.nonce !== lastNavigation) {
@@ -295,7 +296,7 @@ function settings() {
       s.engine || "Codex",
     )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section>
 <section class="card"><h2>계정과 연동</h2>${["Gmail", "네이버", "다음", "Notion", "Claude"].map((x) => `<div class="item"><div class="grow"><strong>${x}</strong><small>${data.connections[x] ? (x === "Claude" ? "키 저장됨" : "연결 확인됨") : awaitingNotionPage(x) ? "계정 인증됨 · 페이지 설정" : "미연결"} ${E((s["sync_" + x] || {}).error || "")}</small></div>${btn("connect", "연결 설정", "secondary", x)}</div>`).join("")}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "로그인" : "설치")}</div></section>
-<section class="card"><h2>업데이트와 백업</h2><p class="muted">현재 버전 ${E(data.version)} · ${E(data.update.message || "GitHub 정식 배포 채널")}</p><div class="actions space">${btn("update", "업데이트 확인")}${btn("backup", "암호화 백업")}${btn("restore", "백업 복원")}</div></section></div>`
+<section class="card"><h2>업데이트와 백업</h2><p class="muted">현재 버전 ${E(data.version)} · ${E(data.update.message || "GitHub 정식 배포 채널")}</p><div class="actions space">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore", "백업 복원")}</div></section></div>`
   );
 }
 function opts(pairs, v) {

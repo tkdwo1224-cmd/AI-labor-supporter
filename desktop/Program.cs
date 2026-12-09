@@ -20,6 +20,11 @@ namespace LaborSupporter
 static class Program
 {
     internal const string Title = "하루 비서";
+#if PILOT
+    internal static readonly bool IsPilot = true;
+#else
+    internal static readonly bool IsPilot = false;
+#endif
     internal static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 2500000 };
     internal static string Root, Data, Version, Installed, Token, Native, Url;
     internal static Process Server;
@@ -141,6 +146,7 @@ static class Program
         info.EnvironmentVariables["SUPPORTER_TOKEN"] = Token;
         info.EnvironmentVariables["SUPPORTER_NATIVE"] = Native;
         info.EnvironmentVariables["SUPPORTER_ROOT"] = Root;
+        info.EnvironmentVariables["SUPPORTER_UPDATE_CHANNEL"] = IsPilot ? "pilot" : "release";
         Server = Process.Start(info);
         var errors = new StringBuilder();
         Server.ErrorDataReceived += (sender, e) =>
@@ -194,11 +200,9 @@ static class Program
         string smoke = One(args, "--self-test");
         Testing = smoke != null;
         string custom = Environment.GetEnvironmentVariable("SUPPORTER_ROOT");
-#if PILOT
-        if (String.IsNullOrEmpty(custom))
+        if (IsPilot && String.IsNullOrEmpty(custom))
             custom = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                   "AI Labor Supporter Pilot");
-#endif
         SkipStartup = Testing || !String.IsNullOrEmpty(custom);
         Root = Path.GetFullPath(smoke ?? custom ??
                                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),

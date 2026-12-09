@@ -46,14 +46,17 @@ try {
     $archive=[IO.Compression.ZipFile]::Open($archivePath,[IO.Compression.ZipArchiveMode]::Create)
     try {
       $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$exe,'AI-Labor-Supporter-Setup.exe',[IO.Compression.CompressionLevel]::NoCompression)
-      $guide=Join-Path $PSScriptRoot 'START-HERE.txt'
+      $guide=Join-Path $tmp 'START-HERE.txt'
+      $intro=''
+      $updateGuide='설정에서 업데이트를 확인할 수 있습니다. 새 정식 버전은 GitHub 릴리스에서 자동으로 받아 적용합니다.'
       if($Pilot){
-        $guide=Join-Path $tmp 'START-HERE.txt'
         $intro="하루 비서 v$version 시범판"+[Environment]::NewLine+
           "기존 시범판을 실행 중이면 펫을 우클릭해 '끝내기'를 선택한 뒤 설치 파일을 실행하세요."+[Environment]::NewLine+
           "시범판 데이터는 %LOCALAPPDATA%\AI Labor Supporter Pilot 폴더에 보관합니다."+[Environment]::NewLine+[Environment]::NewLine
-        [IO.File]::WriteAllText($guide,$intro+[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'START-HERE.txt')),$utf8)
+        $updateGuide='시범판을 갱신하려면 새 시범판 ZIP의 설치 파일을 실행하세요.'
       }
+      $body=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'START-HERE.txt')).TrimEnd()
+      [IO.File]::WriteAllText($guide,$intro+$body+[Environment]::NewLine+[Environment]::NewLine+$updateGuide+[Environment]::NewLine,$utf8)
       $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$guide,'START-HERE.txt')
     } finally { $archive.Dispose() }
     Move-Item -LiteralPath $archivePath -Destination $distribution -Force

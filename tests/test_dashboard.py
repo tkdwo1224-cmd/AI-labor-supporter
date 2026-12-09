@@ -20,6 +20,16 @@ class DashboardTests(unittest.TestCase):
         self.app = App(tmp.name)
         self.dash = self.app.dashboard
 
+    def test_pilot_uses_its_own_installers(self):
+        with patch.dict("os.environ", {"SUPPORTER_UPDATE_CHANNEL": "pilot"}):
+            app = App(self.app.store.folder)
+        with patch("updates.check") as check:
+            self.assertEqual(app.state()["update"]["state"], "pilot")
+            self.assertEqual(app.dispatch("update.check", {})["state"], "pilot")
+            with self.assertRaises(ValueError):
+                app.dispatch("update.apply", {})
+            check.assert_not_called()
+
     def test_installation_is_not_login(self):
         with patch("ai.find_codex", return_value=None):
             self.assertEqual(dashboard.login_status(), "missing")

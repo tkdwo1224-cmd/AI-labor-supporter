@@ -215,7 +215,9 @@ class Pet : Form
                 {
                     try
                     {
-                        if (p.MainWindowTitle.Contains("AI Labor Supporter") && p.MainWindowHandle != IntPtr.Zero)
+                        string title = p.MainWindowTitle;
+                        if (title.Contains("AI Labor Supporter") && title.Contains("시범판") == Program.IsPilot &&
+                            p.MainWindowHandle != IntPtr.Zero)
                         {
                             popupHandle = p.MainWindowHandle;
                             Program.Call("native.navigate", "page", page);

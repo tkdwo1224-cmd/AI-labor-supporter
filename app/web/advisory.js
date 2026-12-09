@@ -160,7 +160,7 @@ function advicePage() {
     <div class="item"><div class="grow"><strong>국가법령정보센터</strong>
     <small>${adviceIndex.law_configured ? "이 PC에서 공식 검색을 설정했습니다." : "이 PC의 법제처 OC를 설정하거나 공식 원문을 직접 등록할 수 있습니다."}</small></div>
     ${adbtn("settings", "법제처 연결 설정")}</div>
-    <div class="item"><div class="grow"><strong>엘박스</strong><small>전용 창에서 직접 로그인하고 검색할 수 있습니다.</small></div>${adbtn("browser", "엘박스 전용 창 열기", "secondary", "lbox")}</div>
+    <div class="item"><div class="grow"><strong>엘박스</strong><small>전용 창에서 검색한 사건번호로 공개 공식 원문을 찾아 근거로 등록할 수 있습니다.</small></div>${adbtn("browser", "엘박스에서 검색", "secondary", "lbox")}</div>
     <p id="research-status" class="muted small" role="status"></p>
     <details><summary>엘박스 직접 열기</summary>${adlink("엘박스 ↗", officialLinks[3][2])}</details>
     <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div>${adbtn("example", "기존 자문 추가")}</div>

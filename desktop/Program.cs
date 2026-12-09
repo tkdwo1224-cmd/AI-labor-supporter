@@ -28,7 +28,7 @@ static class Program
     internal static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = 2500000 };
     internal static string Root, Data, Version, Installed, Token, Native, Url;
     internal static Process Server;
-    internal static bool Testing, SkipStartup;
+    internal static bool Testing, CustomInstall;
     internal static EventWaitHandle OpenSignal, ConnectionsSignal;
     static string runDir, previous;
     internal static string Quote(string s)
@@ -116,12 +116,13 @@ static class Program
     }
     static void Register()
     {
-        if (SkipStartup)
+        if (Testing || CustomInstall)
             return;
-        using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
-            k.SetValue("AILaborSupporter", Quote(Installed) + " --background");
+        if (!IsPilot)
+            using (var k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run"))
+                k.SetValue("AILaborSupporter", Quote(Installed) + " --background");
         string dir = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
-        string link = Path.Combine(dir, "하루 비서.lnk");
+        string link = Path.Combine(dir, IsPilot ? "하루 비서 시범판.lnk" : "하루 비서.lnk");
         var type = Type.GetTypeFromProgID("WScript.Shell");
         if (type != null)
         {
@@ -200,10 +201,10 @@ static class Program
         string smoke = One(args, "--self-test");
         Testing = smoke != null;
         string custom = Environment.GetEnvironmentVariable("SUPPORTER_ROOT");
+        CustomInstall = !String.IsNullOrEmpty(custom);
         if (IsPilot && String.IsNullOrEmpty(custom))
             custom = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                   "AI Labor Supporter Pilot");
-        SkipStartup = Testing || !String.IsNullOrEmpty(custom);
         Root = Path.GetFullPath(smoke ?? custom ??
                                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                                              "AI Labor Supporter"));

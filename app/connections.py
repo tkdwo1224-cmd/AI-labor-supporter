@@ -29,6 +29,8 @@ MAILBOXES = {
     "다음": ("daum", "imap.daum.net", "https://mail.daum.net/"),
 }
 
+GMAIL_CLIENT_ID = re.compile(r"[A-Za-z0-9-]+\.apps\.googleusercontent\.com")
+
 
 class Blob(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("data", ctypes.POINTER(ctypes.c_ubyte))]
@@ -139,8 +141,39 @@ class Connections:
         self.store = store
         self.vault = Vault(store.folder)
         self.oauth = {}
+        self.oauth_result = {}
         self.locks = {s: threading.Lock() for s in (*MAILBOXES, "Notion")}
+        self.locks["Gmail"] = threading.RLock()
         self.port = 0
+
+    @staticmethod
+    def managed_gmail():
+        client_id = os.environ.get("SUPPORTER_GMAIL_CLIENT_ID", "").strip()
+        if GMAIL_CLIENT_ID.fullmatch(client_id):
+            return {"client_id": client_id, "client_secret": os.environ.get("SUPPORTER_GMAIL_CLIENT_SECRET", "").strip()}
+        return {}
+
+    def disconnect(self, provider):
+        if provider not in self.locks:
+            raise ValueError("연동 이름을 확인해 주세요.")
+        lock = self.locks[provider]
+        if not lock.acquire(blocking=False):
+            raise ValueError("가져오기가 끝난 뒤 연결을 해제해 주세요.")
+        try:
+            if provider == "Notion":
+                fields = ("notion_key", "notion_id", "notion_type", "notion_account", "notion_account_key")
+            else:
+                prefix = MAILBOXES[provider][0]
+                fields = (prefix + "_user", prefix + "_password")
+                if provider == "Gmail":
+                    fields += ("gmail_mode", "refresh_token", "client_id", "client_secret")
+                    self.oauth.clear()
+                    self.oauth_result = {}
+            self.vault.update(**dict.fromkeys(fields))
+            with self.store.db() as db:
+                db.execute("DELETE FROM settings WHERE k IN (?,?)", ("sync_" + provider, "cursor_" + provider))
+        finally:
+            lock.release()
 
     def setup(self, d):
         service = d.get("service")
@@ -153,15 +186,16 @@ class Connections:
                 }
             )
             return {}
-        if service == "Gmail" and (d.get("method") == "oauth" or "client_id" in d):
-            v = {k: str(d.get(k, "")).strip() for k in ("client_id", "client_secret")}
-            if not re.fullmatch(
-                r"[A-Za-z0-9-]+\.apps\.googleusercontent\.com", v["client_id"]
-            ):
+        if service == "Gmail" and (d.get("method") in ("oauth", "managed") or "client_id" in d):
+            v = self.managed_gmail() if d.get("method") == "managed" else {
+                k: str(d.get(k, "")).strip() for k in ("client_id", "client_secret")
+            }
+            if not GMAIL_CLIENT_ID.fullmatch(v.get("client_id", "")):
                 raise ValueError(
                     "Google Cloud에서 발급한 데스크톱 앱 클라이언트 ID를 확인해 주세요."
                 )
-            return self.begin_oauth(v)
+            with self.locks["Gmail"]:
+                return self.begin_oauth(v)
         if service == "Notion":
             candidate = {
                 k: str(d.get(k, "")).strip()
@@ -200,12 +234,14 @@ class Connections:
         verifier = secrets.token_urlsafe(50)
         redir = f"http://127.0.0.1:{self.port}/oauth/callback"
         self.oauth = {state: (verifier, redir, time.time() + 600, v)}
+        self.oauth_result = {"flow": state, "status": "pending", "expires": time.time() + 600}
         challenge = (
             base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
             .decode()
             .rstrip("=")
         )
         return {
+            "flow": state,
             "url": "https://accounts.google.com/o/oauth2/v2/auth?"
             + urlencode(
                 {
@@ -223,6 +259,23 @@ class Connections:
         }
 
     def callback(self, state, code):
+        with self.locks["Gmail"]:
+            try:
+                result = self.finish_oauth(state, code)
+            except ValueError as exc:
+                if state and self.oauth_result.get("flow") == state and self.oauth_result.get("status") == "pending":
+                    self.oauth_result = {**self.oauth_result, "status": "failed", "message": str(exc)}
+                raise
+            self.oauth_result = {**self.oauth_result, "status": "connected", "count": result["count"]}
+            return result
+
+    def gmail_progress(self, flow):
+        record = self.oauth_result
+        if record.get("flow") != flow or record.get("expires", 0) < time.time():
+            return {"status": "failed", "message": "로그인 요청이 만료됐습니다. Gmail 연결을 다시 시작해 주세요."}
+        return {k: value for k, value in record.items() if k in ("status", "count", "message")}
+
+    def finish_oauth(self, state, code):
         pending = self.oauth.pop(state, None)
         if not pending or time.time() > pending[2] or not code:
             raise ValueError("로그인 요청이 만료되었습니다.")
@@ -239,7 +292,7 @@ class Connections:
         tok = request_json("https://oauth2.googleapis.com/token", data=data, form=True)
         if not tok.get("refresh_token"):
             raise ValueError("Google에서 장기 연결 권한을 받지 못했습니다.")
-        self.sync(
+        return self.sync(
             "Gmail",
             {
                 **v,
@@ -288,6 +341,8 @@ class Connections:
         if not lock.acquire(blocking=False):
             raise ValueError("이미 동기화 중입니다.")
         try:
+            if candidate is None and not self.configured().get(provider):
+                raise ValueError("계정을 먼저 연결해 주세요.")
             v = self.vault.read() if candidate is None else candidate
             cursor = None
             if provider == "Gmail" and v.get("gmail_mode") != "imap":
@@ -300,6 +355,9 @@ class Connections:
                 rows = self.notion(v)
             if candidate is not None:
                 self.vault.update(**candidate)
+                if provider == "Gmail" and candidate.get("gmail_mode") == "imap":
+                    self.oauth.clear()
+                    self.oauth_result = {}
             self.store.record_items(rows)
             if cursor:
                 self.store.set("cursor_" + provider, cursor)
@@ -313,7 +371,7 @@ class Connections:
                 if isinstance(exc, ValueError)
                 else "연동 설정이나 계정 접근 권한을 확인해 주세요."
             )
-            if candidate is None:
+            if candidate is None and self.configured().get(provider):
                 old = self.store.settings().get("sync_" + provider, {})
                 self.store.set(
                     "sync_" + provider, {**old, "error": msg, "attempt": now()}

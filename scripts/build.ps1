@@ -1,4 +1,10 @@
-param([string]$RuntimeZip, [string]$OutputDirectory, [switch]$Pilot)
+param(
+  [string]$RuntimeZip,
+  [string]$OutputDirectory,
+  [switch]$Pilot,
+  [string]$CodeSigningThumbprint,
+  [string]$TimestampServer
+)
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $version=(Get-Content -Raw -LiteralPath (Join-Path $repo 'VERSION')).Trim()
@@ -38,6 +44,16 @@ try {
   $opts+=$asm
   & $csc @opts
   if($LASTEXITCODE){throw 'Windows launcher build failed'}
+  if($CodeSigningThumbprint){
+    $cert=Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert |
+      Where-Object { $_.Thumbprint -eq $CodeSigningThumbprint -and $_.HasPrivateKey } |
+      Select-Object -First 1
+    if(!$cert){throw 'Code signing certificate was not found in the current user certificate store.'}
+    $options=@{LiteralPath=$exe;Certificate=$cert;HashAlgorithm='SHA256'}
+    if($TimestampServer){$options.TimestampServer=$TimestampServer}
+    $signature=Set-AuthenticodeSignature @options
+    if($signature.Status -ne 'Valid'){throw ('Windows installer signature check failed: '+$signature.Status)}
+  }
   $manifest=[ordered]@{version=$version;file='AI-Labor-Supporter-Setup.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()}
   [IO.File]::WriteAllText((Join-Path $OutputDirectory 'release.json'),($manifest | ConvertTo-Json -Compress),$utf8)
   $distribution=Join-Path $OutputDirectory 'AI-Labor-Supporter-Windows-x64.zip'
@@ -48,12 +64,14 @@ try {
       $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$exe,'AI-Labor-Supporter-Setup.exe',[IO.Compression.CompressionLevel]::NoCompression)
       $guide=Join-Path $tmp 'START-HERE.txt'
       $intro=''
-      $updateGuide='설정에서 업데이트를 확인할 수 있습니다. 새 정식 버전은 GitHub 릴리스에서 자동으로 받아 적용합니다.'
+      $updateGuide="다시 열려면 시작 메뉴에서 '하루 비서'를 검색하세요."+[Environment]::NewLine+
+        '설정에서 업데이트를 확인할 수 있습니다. 새 정식 버전은 GitHub 릴리스에서 자동으로 받아 적용합니다.'
       if($Pilot){
         $intro="하루 비서 v$version 시범판"+[Environment]::NewLine+
           "기존 시범판을 실행 중이면 펫을 우클릭해 '끝내기'를 선택한 뒤 설치 파일을 실행하세요."+[Environment]::NewLine+
           "시범판 데이터는 %LOCALAPPDATA%\AI Labor Supporter Pilot 폴더에 보관합니다."+[Environment]::NewLine+[Environment]::NewLine
-        $updateGuide='시범판을 갱신하려면 새 시범판 ZIP의 설치 파일을 실행하세요.'
+        $updateGuide="다시 열려면 시작 메뉴에서 '하루 비서 시범판'을 검색하세요."+[Environment]::NewLine+
+          '시범판을 갱신하려면 새 시범판 ZIP의 설치 파일을 실행하세요.'
       }
       $body=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'START-HERE.txt')).TrimEnd()
       [IO.File]::WriteAllText($guide,$intro+$body+[Environment]::NewLine+[Environment]::NewLine+$updateGuide+[Environment]::NewLine,$utf8)

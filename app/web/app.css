@@ -680,6 +680,13 @@ a {
   border-radius: var(--radius);
 }
 .daily > div { min-width: 0; }
+.first-steps .actions { margin-top: 10px; }
+.account-row { flex-wrap: wrap; }
+.account-row .actions { margin-left: auto; }
+.connection-steps { margin: 0; padding-inline-start: 22px; }
+.connection-steps li { padding-block: 4px; }
+.demo summary { color: var(--accent); cursor: pointer; }
+.first-steps .iconbtn { padding-inline: 0; margin-right: 12px; }
 .daily h2 { color: var(--brief-ink); font-size: 14px; margin: 0 0 7px; }
 .daily p { font-size: clamp(16px, 1.6vw, 20px); font-weight: 600; line-height: 1.55; color: inherit; overflow-wrap: anywhere; }
 .agenda { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px clamp(16px, 2.5vw, 28px); }

@@ -295,8 +295,8 @@ function settings() {
       ],
       s.engine || "Codex",
     )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section>
-<section class="card"><h2>계정과 연동</h2>${["Gmail", "네이버", "다음", "Notion", "Claude"].map((x) => `<div class="item"><div class="grow"><strong>${x}</strong><small>${data.connections[x] ? (x === "Claude" ? "키 저장됨" : "연결 확인됨") : awaitingNotionPage(x) ? "계정 인증됨 · 페이지 설정" : "미연결"} ${E((s["sync_" + x] || {}).error || "")}</small></div>${btn("connect", "연결 설정", "secondary", x)}</div>`).join("")}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "로그인" : "설치")}</div></section>
-<section class="card"><h2>업데이트와 백업</h2><p class="muted">현재 버전 ${E(data.version)} · ${E(data.update.message || "GitHub 정식 배포 채널")}</p><div class="actions space">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore", "백업 복원")}</div></section></div>`
+<section class="card"><h2>계정과 연동</h2>${accountRows()}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "Codex 로그인" : "Codex 설치")}</div><details class="space"><summary>고급 연동</summary><div class="item"><div class="grow"><strong>Claude 메일 요약</strong><small>${data.connections.Claude ? "키 저장됨" : "선택 사항"}</small></div>${btn("connect", "연결 설정", "secondary", "Claude")}</div></details></section>
+<section class="card stack"><h2>버전·데이터 관리</h2><p>v${E(data.version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 바탕화면의 곰 비서를 누르세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
   );
 }
 function opts(pairs, v) {
@@ -352,17 +352,17 @@ const providerHelp = {
   Gmail: [
     "Google 앱 비밀번호 발급",
     "https://myaccount.google.com/apppasswords",
-    "Google 계정에서 2단계 인증을 켜고 ‘하루 비서’용 16자리 앱 비밀번호를 만드세요. 이 방식은 받은편지함의 최근 메일을 읽습니다.",
+    ["Google 계정에서 2단계 인증을 켭니다.", "‘하루 비서’용 16자리 앱 비밀번호를 만듭니다."],
   ],
   네이버: [
     "네이버 IMAP 및 앱 비밀번호 안내",
     "https://help.naver.com/service/30029/contents/21344?lang=ko",
-    "네이버 메일 환경설정에서 IMAP을 켜고, 네이버 계정의 2단계 인증에서 애플리케이션 비밀번호를 만드세요.",
+    ["네이버 메일 → 환경설정 → POP3/IMAP 설정에서 IMAP을 켭니다.", "네이버ID → 보안설정 → 2단계 인증에서 애플리케이션 비밀번호를 만듭니다."],
   ],
   다음: [
     "다음 앱 비밀번호 발급 안내",
     "https://cs.daum.net/notice/636",
-    "다음 메일 환경설정에서 IMAP을 켜고 다음 회원 마이페이지의 계정 보안에서 앱 비밀번호를 만드세요.",
+    ["다음 메일 → 환경설정에서 IMAP을 켭니다.", "다음 회원 → 마이페이지의 계정 보안에서 앱 비밀번호를 만듭니다."],
   ],
 };
 const credFields = {
@@ -394,7 +394,7 @@ function notionDialog(account = data.notion?.account, replace = false) {
     dialog(
       "Notion 계정 연결",
       `<form id="notion-auth" class="stack">
-      <p>Notion에서 토큰을 확인한 뒤 이 Windows 계정에 암호화해 저장합니다. 가져올 페이지는 나중에 지정할 수 있습니다.</p>
+      <ol class="connection-steps"><li>Notion 연결 관리에서 콘텐츠 읽기 권한이 있는 내부 연결을 만들고 API 토큰을 복사합니다.</li><li>아래에 토큰을 입력해 계정을 인증합니다.</li><li>가져올 업무 페이지에서 이 연결에 접근을 허용합니다.</li></ol>
       <label>Notion API 토큰<input type="password" name="token" autocomplete="off" spellcheck="false" ${reuse ? 'placeholder="저장된 토큰 사용"' : "required"}></label>
       <div class="actions"><button type="submit" class="primary">토큰 확인하고 연결</button>
       <a href="https://www.notion.so/my-integrations" target="_blank" rel="noreferrer">Notion 연결 관리 ↗</a></div></form>`,
@@ -433,8 +433,9 @@ async function findNotionPages() {
   const { pages, more } = response;
   $("#notion-filter").hidden = !(more || query);
   if (!pages.length && !query) {
-    result.innerHTML = `<p><strong>검색 결과 0건</strong></p>
-      <p>Notion에서 가져올 업무 페이지를 열고 우측 위 <strong>••• → 연결 → 연결 추가</strong>에서 위에 표시된 연결을 선택하세요. 이미 추가했다면 아래에 그 페이지 링크를 붙여 넣으세요. 검색에 뜨기 전에도 접근을 확인할 수 있습니다.</p>${notionManualFields()}`;
+    result.innerHTML = `<p><strong>인증 완료 · 공유된 페이지 0개</strong></p>
+      <details><summary>페이지 공유 방법 보기</summary><p>Notion에서 가져올 업무 페이지를 열고 우측 위 <strong>••• → 연결 → 연결 추가</strong>에서 위에 표시된 연결을 선택하세요. 그다음 공유 페이지를 다시 조회하세요.</p></details>
+      <p>이미 공유했다면 업무 페이지 링크로 바로 확인할 수 있습니다.</p>${notionManualFields()}`;
     return;
   }
   const list = pages.length
@@ -453,7 +454,7 @@ function connect(service, oauth = false) {
     : credFields[service];
   const guide =
     help && !oauth
-      ? `<p class="sub">${E(help[2])}</p><a href="${E(help[1])}" rel="noreferrer" target="_blank">${E(help[0])} ↗</a>`
+      ? `<ol class="connection-steps">${[...help[2], "메일 주소와 발급한 비밀번호를 입력해 테스트로 가져옵니다."].map(s => `<li>${E(s)}</li>`).join("")}</ol><a href="${E(help[1])}" rel="noreferrer" target="_blank">${E(help[0])} ↗</a>`
       : "";
   const inputs = fields
     .map(
@@ -465,14 +466,19 @@ function connect(service, oauth = false) {
     service === "Gmail"
       ? btn(
           oauth ? "gmail-imap" : "gmail-oauth",
-          oauth ? "앱 비밀번호로 연결" : "등록된 OAuth 앱으로 연결",
+          oauth ? "앱 비밀번호로 연결" : "고급 · 등록된 OAuth 앱 사용",
           "secondary",
         )
       : "";
   dialog(
     service + " 연결",
-    `<form id="credform" class="stack"><input type="hidden" name="service" value="${E(service)}"><input type="hidden" name="method" value="${oauth ? "oauth" : "direct"}">${guide}${inputs}<p class="muted small">인증 정보는 이 Windows 계정으로 암호화해 보관합니다.</p><div class="actions"><button class="primary">${oauth ? "Google 로그인 준비" : service === "Claude" ? "저장" : "연결하고 가져오기"}</button>${alternatives}</div></form>`,
+    `${!oauth && service === "Gmail" && data.gmail_managed ? `<div class="space">${btn("gmail-managed", "Google 계정으로 연결", "primary")}</div><details class="space"><summary>앱 비밀번호 등 다른 방법</summary>` : ""}
+    <form id="credform" class="stack space"><input type="hidden" name="service" value="${E(service)}"><input type="hidden" name="method" value="${oauth ? "oauth" : "direct"}">${oauth ? '<p>관리자가 발급한 데스크톱 앱 등록 정보를 입력합니다.</p>' : guide}${inputs}<p class="muted small">이 PC에 인증 정보를 암호화해 저장합니다.</p><div class="actions"><button class="primary">${oauth ? "Google 로그인 준비" : service === "Claude" ? "저장" : "테스트로 가져오기"}</button>${alternatives}</div></form>
+    ${!oauth && service === "Gmail" && data.gmail_managed ? "</details>" : ""}`,
   );
+}
+function gmailApproval({url, flow}) {
+  dialog("Google에서 Gmail 읽기 승인", `<div id="gmail-approval" class="stack"><p>Google에서 계정을 선택하고 메일 읽기를 승인하세요. 첫 가져오기가 끝나면 이 화면에서 결과를 확인할 수 있습니다.</p><a class="primary" href="${E(url)}" target="_blank" rel="noreferrer">Google 계정으로 연결 ↗</a>${btn("gmail-refresh", "연결 상태 다시 확인", "secondary", flow)}</div>`);
 }
 function toolAnalysis(item) {
   staged = item;
@@ -594,6 +600,36 @@ document.addEventListener("click", async (ev) => {
     else if (a === "nav") navigate(id);
     else if (a === "close") closeDialog();
     else if (a === "account-overview") accountOverview();
+    else if (a === "demo") exampleDemo();
+    else if (a === "demo-new") taskDialog();
+    else if (a === "restore-guide") restoreGuide();
+    else if (a === "onboarding-done") {
+      await api("onboarding.done");
+      await refresh();
+    } else if (a === "disconnect") {
+      dialog("계정 연결 해제", `<p>${E(id)}에서 새 자료를 가져오지 않고 이 PC에 저장된 인증 정보를 지웁니다. 이미 가져온 자료는 계속 볼 수 있습니다.</p><div class="actions space">${btn("disconnect-confirm", "연결 해제", "danger", id)}${btn("account-overview", "돌아가기")}</div>`);
+    } else if (a === "disconnect-confirm") {
+      await api("connection.disconnect", {service:id});
+      await refresh();
+      accountOverview();
+      toast(id + " 연결을 해제했습니다.");
+    } else if (a === "gmail-managed") {
+      const r = await api("connection.save", {service:"Gmail", method:"managed"});
+      gmailApproval(r);
+    } else if (a === "gmail-refresh") {
+      const result = await api("connection.gmail_progress", {flow:id});
+      if (result.status === "connected") {
+        await refresh();
+        accountOverview();
+        toast("Gmail 연결 완료 · 메일 " + result.count + "건을 가져왔습니다.");
+      } else if (result.status === "failed") {
+        $("#dialog .feedback").textContent = result.message;
+        if (!$("#gmail-approval [data-act=connect]"))
+          $("#gmail-approval").insertAdjacentHTML("beforeend", btn("connect", "Gmail 연결 다시 시작", "secondary", "Gmail"));
+      } else {
+        $("#dialog .feedback").textContent = "Google 창에서 권한 승인을 마친 뒤 다시 확인해 주세요.";
+      }
+    }
     else if (a === "codex.check" || a === "news.refresh") {
       await api(a);
       await refresh();
@@ -652,9 +688,13 @@ document.addEventListener("click", async (ev) => {
       $("#dialog .feedback").textContent = "";
     } else if (a === "sync") {
       toast("자료를 가져오고 있습니다.");
-      const x = await api("connection.sync", { service: id });
-      await refresh();
-      if ($("#account-overview")) accountOverview();
+      let x;
+      try {
+        x = await api("connection.sync", { service: id });
+      } finally {
+        await refresh();
+        if ($("#dialog[open] #account-overview")) accountOverview();
+      }
       toast(x.count + "건을 확인했습니다.");
     } else if (a === "item") await showItem(id);
     else if (a === "summarize") {
@@ -746,6 +786,7 @@ document.addEventListener("click", async (ev) => {
       ].includes(a)
     ) {
       await api("desktop", { action: a });
+      if (a === "restore") closeDialog();
       toast("데스크톱 비서에 요청했습니다.");
     }
   } catch (e) {
@@ -801,6 +842,7 @@ document.addEventListener("submit", async (e) => {
     if (formId === "taskform") {
       if (!d.id) delete d.id;
       await api("task.save", d);
+      if (data.onboarding) await api("onboarding.done");
       closeDialog();
       await refresh();
       toast("저장했습니다.");
@@ -842,17 +884,13 @@ document.addEventListener("submit", async (e) => {
       if (b) b.textContent = "연결 확인 중…";
       const r = await api("connection.save", d);
       await refresh();
-      if (r.url)
-        dialog(
-          "Gmail 연결",
-          `<a class="primary" href="${E(r.url)}" target="_blank" rel="noreferrer">Google 계정으로 연결</a>`,
-        );
+      if (r.url) gmailApproval(r);
       else {
         closeDialog();
         toast(
           d.service === "Claude"
             ? "연결 정보를 저장했습니다."
-            : d.service + " 연결 확인 · " + r.count + "건을 가져왔습니다.",
+            : d.service + " 연결 완료 · 메일 " + r.count + "건을 가져왔습니다.",
         );
       }
     }

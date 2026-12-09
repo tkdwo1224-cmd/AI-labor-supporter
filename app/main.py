@@ -17,7 +17,7 @@ from urllib.parse import urlparse, parse_qs
 import ai
 from dashboard import Dashboard
 from advisory import Advisory, CATEGORIES, TERMS
-from connections import Connections
+from connections import Connections, protect
 import inventory
 from legal_sources import RESEARCH_SITES, official_link
 import search_files
@@ -30,6 +30,32 @@ VERSION = (
     if (HERE / "VERSION").exists()
     else (HERE.parent / "VERSION").read_text().strip()
 )
+
+
+def backup_contents(db):
+    names = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    required = {"settings", "tasks", "inbox", "messages", "tools", "tool_history"}
+    if required - names or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise ValueError("정상적인 하루 비서 백업이 아닙니다.")
+    counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in names else 0
+              for table in ("tasks", "messages", "memos", "inbox", "tools")}
+    unreadable = {}
+    for table in ("advisory_cases", "advisory_examples"):
+        skipped = []
+        counts[table] = 0
+        if table in names:
+            for ident, payload in db.execute(f"SELECT id,payload FROM {table}"):
+                try:
+                    value = json.loads(protect(payload, decrypt=True))
+                    if not isinstance(value, dict):
+                        raise ValueError("지원하지 않는 자문 형식입니다.")
+                except (ValueError, TypeError):
+                    skipped.append(ident)
+                else:
+                    counts[table] += 1
+        unreadable[table] = skipped
+    counts["unreadable"] = sum(len(ids) for ids in unreadable.values())
+    return counts, unreadable
 
 
 class App:
@@ -57,6 +83,9 @@ class App:
     def state(self):
         opts = self.store.settings()
         tasks = self.store.tasks()
+        messages = self.store.listing("messages")
+        configured = self.conn.configured()
+        notion = self.conn.notion_state()
         return {
             "version": VERSION,
             "tasks": tasks,
@@ -64,10 +93,13 @@ class App:
             "memos": self.store.listing("memos"),
             "inbox": self.store.listing("inbox"),
             "tools": self.store.listing("tools"),
-            "messages": self.store.listing("messages"),
+            "messages": messages,
             "settings": opts,
             "connections": self.conn.status(),
-            "notion": self.conn.notion_state(),
+            "configured": configured,
+            "gmail_managed": bool(self.conn.managed_gmail()),
+            "notion": notion,
+            "onboarding": not (opts.get("onboarding_done") or tasks or messages or any(configured.values()) or notion["account"]),
             "codex": bool(ai.find_codex()),
             "update": self.update_view(),
             "navigation": self.navigation,
@@ -392,6 +424,9 @@ class App:
         s = self.store
         if op == "state":
             return self.state()
+        if op == "onboarding.done":
+            s.set("onboarding_done", True)
+            return {}
         if op in ("native.auth_changed", "codex.check"):
             self.dashboard.recheck_auth()
             return {}
@@ -449,6 +484,10 @@ class App:
             os.startfile(str(file))
         elif op == "connection.save":
             return self.conn.setup(d)
+        elif op == "connection.gmail_progress":
+            return self.conn.gmail_progress(d.get("flow"))
+        elif op == "connection.disconnect":
+            self.conn.disconnect(d["service"])
         elif op == "notion.pages":
             return self.conn.notion_pages(str(d.get("token", "")), str(d.get("query", "")), str(d.get("ref", "")))
         elif op == "notion.authenticate":
@@ -619,22 +658,23 @@ class App:
         elif op == "native.backup":
             with s.db() as c, closing(sqlite3.connect(d["path"])) as out:
                 c.backup(out)
+        elif op == "native.backup_preview":
+            with closing(sqlite3.connect(Path(d["path"]).resolve().as_uri() + "?mode=ro", uri=True)) as restored:
+                return backup_contents(restored)[0]
         elif op == "native.restore":
             with self.lock:
                 if self.busy > 1:
                     raise ValueError("진행 중인 작업이 끝나면 백업을 복원해 주세요.")
-                with closing(sqlite3.connect(d["path"])) as restored, s.db() as target:
-                    names = {
-                        row[0] for row in restored.execute(
-                            "SELECT name FROM sqlite_master WHERE type='table'"
-                        )
-                    }
-                    required = {"settings", "tasks", "inbox", "messages", "tools", "tool_history"}
-                    if required - names or restored.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                        raise ValueError("정상적인 업무 비서 백업이 아닙니다.")
+                with closing(sqlite3.connect(Path(d["path"]).resolve().as_uri() + "?mode=ro", uri=True)) as restored, s.db() as target:
+                    _, unreadable = backup_contents(restored)
                     restored.backup(target)
+                    for table, identifiers in unreadable.items():
+                        if identifiers:
+                            target.executemany(f"DELETE FROM {table} WHERE id=?", [(i,) for i in identifiers])
+                    target.execute("DELETE FROM settings WHERE k GLOB 'cursor_*' OR k GLOB 'sync_*'")
                 s.load_schema()
                 s.set("search_folder", "")
+                s.set("onboarding_done", True)
                 self.advisory.load_schema()
         else:
             raise ValueError("지원하지 않는 요청입니다.")

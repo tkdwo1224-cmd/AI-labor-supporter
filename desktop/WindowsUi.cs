@@ -16,24 +16,28 @@ namespace LaborSupporter
 class SetupForm : Form
 {
     readonly Button retry = new Button();
+    readonly Label step = new Label();
     readonly Label info = new Label();
     bool configuring;
 
     public SetupForm()
     {
         Text = "하루 비서 · 첫 설정";
-        ClientSize = new Size(460, 158);
+        ClientSize = new Size(495, 202);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
         Font = new Font("Malgun Gothic", 10);
         BackColor = Color.White;
-        info.SetBounds(24, 23, 412, 79);
+        step.Font = new Font(Font, FontStyle.Bold);
+        step.SetBounds(24, 26, 445, 24);
+        Controls.Add(step);
+        info.SetBounds(24, 62, 445, 88);
         info.Text = "실행 환경을 확인하고 있습니다…";
         Controls.Add(info);
         retry.Text = "다시 확인";
-        retry.SetBounds(320, 107, 116, 32);
+        retry.SetBounds(348, 153, 116, 32);
         retry.Visible = false;
         retry.Click += async (s, e) => await Configure();
         Controls.Add(retry);
@@ -47,6 +51,8 @@ class SetupForm : Form
         retry.Visible = false;
         try
         {
+            step.Text = "1 / 3  브라우저 확인";
+            info.Text = "설치된 Edge 또는 Chrome을 찾고 있습니다.";
             string browser = Desktop.FindBrowser();
             if (browser == null)
             {
@@ -54,6 +60,8 @@ class SetupForm : Form
                 browser = await Task.Run(() => Desktop.InstallBrowser());
             }
             Program.Call("settings", "browser", browser);
+            step.Text = "2 / 3  AI 실행 환경 확인";
+            info.Text = "설치된 Codex CLI를 확인하고 있습니다.";
             if (Desktop.Codex() == null)
             {
                 info.Text = "Codex CLI를 설치하고 있습니다. 인터넷 속도에 따라 몇 분 걸릴 수 있습니다.";
@@ -63,10 +71,12 @@ class SetupForm : Form
                 }
                 catch (Exception ex)
                 {
-                    Program.Report("Codex CLI 설치를 완료하지 못했습니다.\n" + ex.Message +
-                                   "\n일정과 수신함은 지금 사용할 수 있습니다. 나중에 설정 → Codex CLI → 설치를 누르세요.");
+                    Program.Report("AI 구성 요소를 설치하지 못했습니다.\n" + ex.Message +
+                                   "\n일정과 수신함은 지금 사용할 수 있습니다. AI가 필요할 때 화면 상단의 Codex CLI → 설치 필요를 누르세요.");
                 }
             }
+            step.Text = "3 / 3  하루 비서 열기";
+            info.Text = "오늘 화면을 준비하고 있습니다.";
             configuring = false;
             DialogResult = DialogResult.OK;
         }
@@ -430,9 +440,6 @@ static class Backup
                 return;
             path = d.FileName;
         }
-        if (restore && MessageBox.Show(owner, "현재 일정, 대화, 도구 설정을 백업 시점으로 복원할까요?", "백업 복원",
-                                       MessageBoxButtons.YesNo) != DialogResult.Yes)
-            return;
         string password = Password(owner, restore);
         if (password == null)
             return;
@@ -472,7 +479,19 @@ static class Backup
                         if (diff != 0)
                             throw new Exception("암호가 다르거나 백업이 손상되었습니다.");
                         File.WriteAllBytes(tmp, Transform(body, key, iv, true));
+                        var preview = Program.Call("native.backup_preview", "path", tmp);
+                        string summary = String.Format(
+                            "일정 {0}건 · 대화 {1}개 · 메모 {2}건\n수신함 자료 {3}건 · 도구 {4}개\n노무자문 {5}건 · 참고 자문 {6}건",
+                            preview["tasks"], preview["messages"], preview["memos"], preview["inbox"],
+                            preview["tools"], preview["advisory_cases"], preview["advisory_examples"]);
+                        if (Convert.ToInt32(preview["unreadable"]) > 0)
+                            summary += "\n\n이 Windows 계정에서 읽을 수 없는 자문 " + preview["unreadable"] + "건은 건너뜁니다.";
+                        summary += "\n\n현재 데이터를 백업 시점으로 복원합니다. 계정 연결과 PC 검색 폴더는 설정에서 확인하세요.";
+                        if (MessageBox.Show(owner, summary, "복원할 데이터 확인", MessageBoxButtons.YesNo,
+                                            MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                            return;
                         Program.Call("native.restore", "path", tmp);
+                        Program.Call("native.navigate", "page", "home");
                     }
                     else
                     {

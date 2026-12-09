@@ -10,12 +10,20 @@ const legalTypes = [
 ];
 const advisoryStatuses = {
   collecting: "근거 수집",
+  analyzing: "쟁점 분석 중",
+  researching: "공식 자료 검색 중",
   running: "작성·검수 중",
   blocked: "검토 보류",
   interrupted: "처리 중단",
   reviewed: "노무사 검토 대기",
   edited: "재검수 필요",
   approved: "승인 완료",
+};
+const advisoryActive = (status) => ["analyzing", "researching", "running"].includes(status);
+const advisorySteps = {
+  intake: "질문 접수", analysis: "쟁점 분석", research: "공식 자료 검색",
+  evidence: "근거 확인", writing: "초안 작성", revision: "초안 수정",
+  review: "독립 검수", hold: "검토 보류", approval: "노무사 검토 대기", approved: "승인 완료",
 };
 const officialLinks = [
   ["국가법령정보센터", "law", "https://www.law.go.kr/"],
@@ -85,6 +93,12 @@ function clearAdviceSearch() {
   adviceForm = {};
   selectedRead = null;
 }
+async function adviceFromChat() {
+  const question = $("#ask").value.trim();
+  navigate("advisory");
+  await loadAdvice();
+  if (view === "advisory" && adviceIndex) caseForm({question});
+}
 async function openResearchBrowser(site, url) {
   const signal = AbortSignal.timeout(researchTimeout);
   const status =
@@ -123,14 +137,17 @@ function researchLinks() {
 }
 function watchAdvice() {
   clearTimeout(adviceTimer);
-  if (view !== "advisory" || adviceCase?.status !== "running") return;
+  if (view !== "advisory" || !advisoryActive(adviceCase?.status)) return;
   const id = adviceCase.id;
   adviceTimer = setTimeout(async () => {
     try {
       const next = await api("advisory.get", { id });
       if (view !== "advisory" || adviceCase?.id !== id) return;
       adviceCase = next;
-      if (next.status === "running") watchAdvice();
+      if (advisoryActive(next.status)) {
+        render();
+        watchAdvice();
+      }
       else await loadAdvice();
     } catch (err) {
       if (view === "advisory" && adviceCase?.id === id) {
@@ -163,7 +180,7 @@ function advicePage() {
     <div class="item"><div class="grow"><strong>엘박스</strong><small>전용 창에서 검색한 사건번호로 공개 공식 원문을 찾아 근거로 등록할 수 있습니다.</small></div>${adbtn("browser", "엘박스에서 검색", "secondary", "lbox")}</div>
     <p id="research-status" class="muted small" role="status"></p>
     <details><summary>엘박스 직접 열기</summary>${adlink("엘박스 ↗", officialLinks[3][2])}</details>
-    <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div>${adbtn("example", "기존 자문 추가")}</div>
+    <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div><div class="actions">${adbtn("example", "기존 자문 추가")}${adbtn("library", "일괄 등록")}${adbtn("guidance", "작성 기준 관리")}</div></div>
     </section>
     <section class="card stack"><h2>자문 기록</h2>${
       adviceIndex.cases.length
@@ -185,13 +202,39 @@ function adviceDetail() {
     <div class="actions">${adbtn("back", "자문 목록")}<span class="pill">${E(advisoryStatuses[c.status])}</span></div>
     <section class="card stack">
       <div class="actions"><h2 class="grow">${E(adviceIndex.categories[c.category])}</h2>
-      ${c.status === "running" ? "" : adbtn("change", "질의 수정")}</div>
-      <p class="muted">사안 발생일 ${E(c.event_date)}</p>
+      ${advisoryActive(c.status) ? "" : adbtn("change", "질의 수정")}</div>
+      <p class="muted">사안 발생일 ${E(c.event_date || "미확인")}</p>
       <div class="note"><strong>질의</strong><p>${E(c.question)}</p><strong>확인된 사실</strong><p>${E(c.facts)}</p>
       ${c.gaps ? `<strong>추가로 확인할 사실</strong><p>${E(c.gaps)}</p>` : ""}</div>
     </section>
-    ${c.status === "running" ? '<p class="note" role="status">Codex가 자문을 작성하거나 검수하고 있습니다. 완료되면 이 화면에 표시됩니다.</p>' : adviceEvidence() + adviceDraft()}
+    ${c.workflow ? intakeSection(c) : ""}
+    ${advisoryActive(c.status) ? `<p class="note" role="status">${E(advisorySteps[c.stage] || "자문 처리")} 중입니다.</p>` : adviceEvidence() + adviceDraft()}
     </div>`;
+}
+function intakeSection(c) {
+  const list = (title, values) => values?.length ? `<div><h3>${title}</h3><ul>${values.map(x => `<li>${E(x)}</li>`).join("")}</ul></div>` : "";
+  const analysis = c.intake;
+  return `<section class="card stack"><h2>접수와 쟁점 분석</h2>
+    <p class="muted" role="status">현재 단계 · ${E(c.status === "interrupted" ? "처리 중단" : advisorySteps[c.stage] || "질문 접수")}</p>
+    ${list("도출한 쟁점", analysis?.issues)}
+    ${list("판단 전 꼭 확인할 사실", analysis?.blocking)}
+    ${list("그 밖의 확인 사항", analysis?.follow_up)}
+    ${!advisoryActive(c.status) && c.status !== "approved" && (!analysis || c.status === "interrupted") ? adbtn("intake", "1차 전송 미리보기", "primary") : ""}
+    </section>`;
+}
+function transferPreview(payload) {
+  const fields = payload.fields || {};
+  const entries = [["질의", fields.question], ["확인된 사실", fields.facts],
+    ["추가 확인 사항", fields.gaps], ["사안 발생일", fields.event_date]];
+  const cards = entries.filter(([,value]) => value).map(([label,value]) =>
+    `<div><h3>${label}</h3><p class="note">${E(value)}</p></div>`).join("");
+  const sources = (payload.evidence || []).map(row =>
+    `<div><strong>${E(row.title)}</strong><p class="note">${E(row.excerpt)}</p></div>`).join("");
+  const examples = (payload.reference_examples || []).map(row =>
+    `<div><strong>${E(row.question)}</strong><p class="note">${E(row.answer)}</p></div>`).join("");
+  return cards + (sources ? `<details><summary>전송할 공식 발췌 ${payload.evidence.length}건</summary>${sources}</details>` : "") +
+    (examples ? `<details><summary>전송할 참고 자문 ${payload.reference_examples.length}건</summary>${examples}</details>` : "") +
+    `<details><summary>전송 전문 보기</summary><pre class="ad-preview" tabindex="0">${E(JSON.stringify(payload, null, 2))}</pre></details>`;
 }
 function adviceEvidence() {
   const c = adviceCase;
@@ -217,6 +260,10 @@ function adviceEvidence() {
     </form>
     ${researchLinks()}
     <p id="ad-read-status" class="muted small" role="status"></p>
+    ${c.research_message ? `<p class="note">${E(c.research_message)}</p>` : ""}
+    ${c.candidates?.length ? `<details open><summary>자동 검색 후보 ${c.candidates.length}건</summary>${c.candidates.map((x,i) => `<div class="item"><div class="grow"><strong>${E(x.title)}</strong><small>${E([legalTypes.find(([key]) => key === x.target)?.[1] || x.document_type, x.reference_number, x.effective_date || x.issued_date, x.purposes?.includes("counter") ? "반대 근거 검색에서 발견" : ""].filter(Boolean).join(" · "))}</small></div>
+    ${adbtn("fetch","선택한 본문 조회","secondary","auto:"+i)}${adbtn("manual-result","전용 창에서 확인","secondary","auto:"+i)}</div>`).join("")}</details>` : ""}
+    ${c.workflow && c.status !== "approved" && c.searches.some(r => r.purpose === "counter" && r.result_count > 0 && !r.confirmed) ? adbtn("research-confirm", "반대 근거 조회 결과 확인") : ""}
     ${adviceSearchError ? `<p role="alert" class="err">${E(adviceSearchError)}</p>` : ""}
     ${adviceRows
       .map(
@@ -273,24 +320,32 @@ function adviceDraft() {
       .join("") || "";
   return `<section class="card stack"><h2>${c.status === "approved" ? "노무사 승인본" : "자문 초안과 검수"}</h2>
     ${notes}${claims}
+    ${c.workflow && c.draft ? `<p class="muted small">작성 기준 ${E(c.guidance_version === "base" ? "기본" : c.guidance_version)}</p>` : ""}
+    ${c.reference_examples_used?.length && c.draft ? `<details><summary>작성에 참고한 기존 자문</summary><ul>${c.reference_examples_used.map(row => `<li>${E([row.question,row.authored_on].filter(Boolean).join(" · "))}</li>`).join("")}</ul></details>` : ""}
+    ${c.review_log?.length && c.draft ? `<details><summary>독립 검수 기록</summary><ul>${c.review_log.map(row => `<li>${E(row.at)} · ${row.attempt}차 · ${E(row.issues.join(" · ") || "확인 항목 통과")}</li>`).join("")}</ul></details>` : ""}
     ${c.draft?.follow_up?.length ? `<div><h3>추가 확인 사항</h3><ul>${c.draft.follow_up.map((x) => `<li>${E(x)}</li>`).join("")}</ul></div>` : ""}
     ${c.approved_at ? `<p>승인 시각 ${E(relativeDate(c.approved_at))}</p><p class="note">${E(c.advanced_notes)}</p>` : ""}
-    ${c.status === "edited" || c.status === "approved" ? "" : '<label class="inline"><input id="ad-example-toggle" type="checkbox">비식별 기존 자문의 문체·검토 순서 참고</label>'}
+    ${!c.workflow && c.status !== "edited" && c.status !== "approved" ? '<label class="inline"><input id="ad-example-toggle" type="checkbox">비식별 기존 자문의 문체·검토 순서 참고</label>' : ""}
+    ${c.draft?.practical_steps?.length ? `<div><h3>실무 조치</h3><ul>${c.draft.practical_steps.map(x => `<li>${E(x)}</li>`).join("")}</ul></div>` : ""}
     <div class="actions">
-      ${c.status === "approved" ? "" : c.status === "edited" ? adbtn("preview", "재검수 전송 미리보기", "primary", "verify") : adbtn("preview", "초안 전송 미리보기", "primary")}
+      ${c.status === "approved" ? "" : c.status === "edited" ? adbtn("preview", "재검수 전송 미리보기", "primary", "verify") : !c.workflow ? adbtn("preview", "초안 전송 미리보기", "primary") :
+        c.intake && !c.intake.blocking.length && c.event_date ? adbtn("select-examples", "2차 작성 자료 확인", "primary") : ""}
       ${c.draft ? adbtn("edit", "초안 수정") + adbtn("export", c.status === "approved" ? "승인본 다운로드" : "검토용 초안 다운로드") : ""}
       ${c.status === "reviewed" ? adbtn("approve", "노무사 승인") : ""}
+      ${c.status === "approved" ? adbtn("export", "회신 본문 복사", "secondary", "copy") + adbtn("export", "승인본 Word 다운로드", "secondary", "docx") + (c.initial_draft ? adbtn("guidance-case", "수정 내역으로 작성 기준 제안") : "") : ""}
       </div></section>`;
 }
 
 function caseForm(c = {}) {
+  const workflow = !c.id || c.workflow;
   dialog(
     c.id ? "질의 수정" : "새 노무자문",
-    `<form id="advisor-save" data-new="${!c.id}" class="stack">
+    `<form id="advisor-save" data-new="${!c.id}" class="stack"><input type="hidden" name="workflow" value="${workflow ? 1 : 0}">
     ${adselect("분야", "category", Object.entries(adviceIndex.categories), c.category)}
-    ${adfield("사안 발생일", "event_date", 10, c.event_date, true, "date")}
+    ${adfield("사안 발생일", "event_date", 10, c.event_date, !workflow, "date")}
+    ${workflow ? '<p class="muted small">날짜를 모르면 비워 두세요. 적용 시점을 판단하기 전에 확인합니다.</p>' : ""}
     ${adarea("질의", "question", 4500, c.question, true)}
-    ${adarea("확인된 사실", "facts", 4500, c.facts, true)}
+    ${adarea("확인된 사실", "facts", 4500, c.facts, !workflow)}
     ${adarea("추가로 확인할 사실", "gaps", 4500, c.gaps)}
     ${adarea("저장 전에 가릴 고객사·개인 이름 · 한 줄에 하나", "redact_terms", 1000, "", false, 2)}
     ${c.id ? "<p>질의 수정 내용을 저장하면 초안과 검수는 다시 진행합니다.</p>" : ""}
@@ -321,7 +376,7 @@ function sourceForm(row, { manual = !row, message = "" } = {}) {
     ${adarea("공식 원문", "original_text", 80000, row?.original_text, true, 7, !manual)}
     ${adarea("인용할 부분 · 원문에서 그대로 복사", "excerpt", 2500, "", true)}
     ${manual ? adbtn("use-pasted", "붙여 넣은 문구를 발췌에도 사용") : ""}
-    ${adselect("자료 역할", "role", adroles, adviceForm.purpose)}
+    ${adselect("자료 역할", "role", adroles, row?.role || adviceForm.purpose)}
     ${adcheck("allow_ai", "이 발췌의 Codex 전달 권한과 비식별 상태를 확인했습니다.")}
     ${adsubmit("근거 등록")}</form>`,
   );
@@ -345,6 +400,27 @@ async function adviceAction(action, id) {
   }
   if (action === "new" || action === "change")
     return caseForm(action === "change" ? adviceCase : {});
+  if (["library", "guidance", "guidance-case", "guidance-base", "guidance-version",
+       "guidance-initial", "guidance-results"].includes(action))
+    return advisoryLibraryAction(action, id);
+  if (action === "intake") {
+    const c = adviceCase;
+    const result = await api("advisory.intake.preview", {id:c.id, revision:c.revision});
+    return dialog("1차 Codex 전송 확인", `<form id="advisor-intake.run" class="stack">
+      <p>가린 질문과 사실을 보내 쟁점을 찾습니다. 법제처에는 고정된 검색어와 적용일을 사용합니다.</p>
+      ${transferPreview(result.payload)}
+      <input type="hidden" name="proof" value="${E(result.proof)}">
+      ${adcheck("confirmed", "접수 내용과 비식별 상태를 확인했습니다.", true)}
+      ${adsubmit("확인하고 쟁점 분석")}</form>`);
+  }
+  if (action === "research-confirm")
+    return dialog("반대 근거 조회 확인", `<form id="advisor-research.confirm" class="stack"><p>공식 검색 후보와 원문을 대조한 결과를 남깁니다. 반대 근거를 확보했다면 원문 발췌를 별도로 등록하세요.</p>${adcheck("checked", "조회 결과와 관련 공식 원문을 확인했습니다.", true)}${adsubmit("확인 기록 저장")}</form>`);
+  if (action === "select-examples") {
+    const c = adviceCase;
+    const result = await api("advisory.examples.case", {id:c.id});
+    const choices = result.items.map(item => `<details class="card"><summary>${E(item.question)} · ${E(item.authored_on || "작성일 미등록")}</summary><p class="note">${E(item.issues || item.answer)}</p><label class="inline"><input type="checkbox" name="example_id" value="${E(item.id)}">이 사례를 작성 방식에 참고</label></details>`).join("");
+    return dialog("참고 자문 선택", `<form id="advisor-select-examples" class="stack"><p>선택한 비식별 사례의 발췌와 등록 근거가 2차 미리보기에 표시됩니다.</p>${choices || empty("이 질의와 관련된 참고 자문이 없습니다.")}${adsubmit("2차 전송 미리보기")}</form>`);
+  }
   if (action === "settings")
     return dialog(
       "법제처 연결 설정",
@@ -374,7 +450,7 @@ async function adviceAction(action, id) {
     return openResearchBrowser(id);
   }
   if (action === "manual-result") {
-    const row = adviceRows[Number(id)];
+    const row = lookupAdviceRow(id);
     selectedRead = null;
     $("#ad-read-status").textContent = "";
     sourceForm(row, { manual: true });
@@ -401,7 +477,7 @@ async function adviceAction(action, id) {
       ${adsubmit("확인 기록 저장")}</form>`,
     );
   if (action === "fetch") {
-    const row = adviceRows[Number(id)];
+    const row = lookupAdviceRow(id);
     const caseID = adviceCase.id;
     const signal = AbortSignal.timeout(researchTimeout);
     selectedRead = signal;
@@ -423,7 +499,7 @@ async function adviceAction(action, id) {
         selectedRead === signal &&
         !$("#dialog").open
       )
-        sourceForm(result);
+        sourceForm({...result, role:row.role});
     } catch (err) {
       if (
         view === "advisory" &&
@@ -476,32 +552,51 @@ async function adviceAction(action, id) {
     );
   if (action === "preview") {
     const use_examples = $("#ad-example-toggle")?.checked || false;
+    return showAdvicePreview(id, [], use_examples);
+  }
+  if (action === "edit")
+    return openAdviceEdit();
+  if (action === "approve")
+    return openAdviceApproval();
+  if (action === "export")
+    return exportAdvice(id);
+}
+
+function lookupAdviceRow(id) {
+  return id.startsWith("auto:") ? adviceCase.candidates[Number(id.slice(5))] : adviceRows[Number(id)];
+}
+
+async function showAdvicePreview(mode, exampleIds, use_examples = false) {
     const c = adviceCase;
     const pending = await api("advisory.preview", {
       id: c.id,
       revision: c.revision,
-      mode: id,
+      mode,
       use_examples,
+      example_ids: exampleIds,
     });
     if (view !== "advisory" || c.id !== adviceCase?.id) return;
     return dialog(
-      "Codex 전송 미리보기",
+      c.workflow && pending.mode !== "verify" ? "2차 작성 자료 전송 확인" : "Codex 전송 미리보기",
       `<form id="advisor-run" class="stack">
-      <pre class="ad-preview" tabindex="0">${E(JSON.stringify(pending.payload, null, 2))}</pre>
+      ${transferPreview(pending.payload)}
       <input type="hidden" name="proof" value="${E(pending.proof)}"><input type="hidden" name="mode" value="${E(pending.mode)}">
       <input type="hidden" name="use_examples" value="${use_examples ? 1 : 0}">
+      <input type="hidden" name="example_ids" value="${E(JSON.stringify(exampleIds))}">
       ${adcheck("confirmed", "전송할 사실·발췌의 비식별 상태와 AI 이용 권한을 확인했습니다.", true)}
       ${adsubmit(pending.mode === "verify" ? "확인하고 독립 검수" : "확인하고 초안 작성")}</form>`,
     );
-  }
-  if (action === "edit")
+}
+function openAdviceEdit() {
     return dialog(
       "초안 수정",
       `<form id="advisor-edit" class="stack">
       ${adviceCase.draft.claims.map((x, i) => adarea("판단 " + (i + 1), "claim", 2500, x.analysis, true)).join("")}
+      ${adviceCase.workflow ? adarea("실무 조치 · 한 줄에 하나", "practical_steps", 4800, (adviceCase.draft.practical_steps || []).join("\n")) : ""}
       ${adsubmit("수정 저장")}</form>`,
     );
-  if (action === "approve")
+}
+function openAdviceApproval() {
     return dialog(
       "노무사 승인",
       `<form id="advisor-approve" class="stack">
@@ -511,21 +606,28 @@ async function adviceAction(action, id) {
       ${adarea("노무사 검토 기록", "notes", 1300, "", true)}
       ${adsubmit("현재 버전 승인")}</form>`,
     );
-  if (action === "export") {
+}
+async function exportAdvice(format) {
     const c = adviceCase;
     const result = await api("advisory.export", {
       id: c.id,
       revision: c.revision,
       approved: c.status === "approved",
+      format,
     });
+    if (format === "copy") {
+      await navigator.clipboard.writeText(result.text);
+      return toast("승인된 회신 본문을 복사했습니다.");
+    }
+    const blob = format === "docx"
+      ? new Blob([Uint8Array.from(atob(result.content), ch => ch.charCodeAt(0))],
+          {type:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"})
+      : new Blob([result.markdown], {type:"text/markdown;charset=utf-8"});
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(
-      new Blob([result.markdown], { type: "text/markdown;charset=utf-8" }),
-    );
+    link.href = URL.createObjectURL(blob);
     link.download = result.filename;
     link.click();
     setTimeout(() => URL.revokeObjectURL(link.href), 3000);
-  }
 }
 
 async function submitAdvice(form, data) {
@@ -543,7 +645,13 @@ async function submitAdvice(form, data) {
   ]) {
     if (form.elements[name]) data[name] = form.elements[name].checked;
   }
-  if (operation === "run") data.use_examples = data.use_examples === "1";
+  if (operation === "select-examples")
+    return showAdvicePreview("", new FormData(form).getAll("example_id"));
+  if (operation === "run") {
+    data.use_examples = data.use_examples === "1";
+    data.example_ids = JSON.parse(data.example_ids || "[]");
+  }
+  if (operation === "save") data.workflow = data.workflow === "1";
   if (operation === "edit") data.claims = new FormData(form).getAll("claim");
   if (operation === "attach" && data.target) delete data.original_text;
   if (operation === "search") adviceForm = data;
@@ -584,7 +692,7 @@ async function submitAdvice(form, data) {
     return render();
   }
   if (
-    ["save", "attach", "counter", "remove", "run", "edit", "approve"].includes(
+    ["save", "attach", "counter", "remove", "run", "edit", "approve", "intake.run", "research.confirm"].includes(
       operation,
     )
   ) {

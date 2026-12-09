@@ -485,7 +485,7 @@ static class Backup
                             preview["tasks"], preview["messages"], preview["memos"], preview["inbox"],
                             preview["tools"], preview["advisory_cases"], preview["advisory_examples"]);
                         if (Convert.ToInt32(preview["unreadable"]) > 0)
-                            summary += "\n\n이 Windows 계정에서 읽을 수 없는 자문 " + preview["unreadable"] + "건은 건너뜁니다.";
+                            summary += "\n\n이 Windows 계정에서 읽을 수 없는 자문 또는 작성 기준 " + preview["unreadable"] + "건은 건너뜁니다.";
                         summary += "\n\n현재 데이터를 백업 시점으로 복원합니다. 계정 연결과 PC 검색 폴더는 설정에서 확인하세요.";
                         if (MessageBox.Show(owner, summary, "복원할 데이터 확인", MessageBoxButtons.YesNo,
                                             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)

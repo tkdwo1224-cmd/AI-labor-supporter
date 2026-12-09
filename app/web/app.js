@@ -214,7 +214,7 @@ function chat() {
     )
     .join("");
   return (
-    heading("채팅", btn("memo-list", "메모 보기")) +
+    heading("채팅", '<div class="actions">' + btn("chat-advice", "자문 작성") + btn("memo-list", "메모 보기") + "</div>") +
     `<label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
       .filter((t) => t.enabled)
       .map(
@@ -605,7 +605,8 @@ document.addEventListener("click", async (ev) => {
     t = data?.tasks.find((x) => x.id === id);
   b.disabled = true;
   try {
-    if (a.startsWith("adv-")) await adviceAction(a.slice(4), id);
+    if (a === "chat-advice") await adviceFromChat();
+    else if (a.startsWith("adv-")) await adviceAction(a.slice(4), id);
     else if (a === "nav") navigate(id);
     else if (a === "close") closeDialog();
     else if (a === "account-overview") accountOverview();
@@ -843,6 +844,10 @@ document.addEventListener("submit", async (e) => {
   if (b) b.disabled = true;
   working = true;
   try {
+    if (formId.startsWith("adlibrary-")) {
+      await submitAdvisoryLibrary(f, d);
+      return;
+    }
     if (formId.startsWith("advisor-")) {
       await submitAdvice(f, d);
       return;

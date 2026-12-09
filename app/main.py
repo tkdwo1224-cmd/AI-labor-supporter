@@ -40,7 +40,7 @@ def backup_contents(db):
     counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in names else 0
               for table in ("tasks", "messages", "memos", "inbox", "tools")}
     unreadable = {}
-    for table in ("advisory_cases", "advisory_examples"):
+    for table in ("advisory_cases", "advisory_examples", "advisory_guidance"):
         skipped = []
         counts[table] = 0
         if table in names:
@@ -390,10 +390,11 @@ class App:
                 request = self.research_requests.get(d.get("id"))
                 status = request["status"] if request and request["deadline"] > time.monotonic() else "expired"
             return {"status": status}
-        if op == "advisory.run":
+        if op in ("advisory.run", "advisory.intake.run"):
             if not ai.find_codex():
                 raise ValueError("Codex CLI를 설치하고 로그인해 주세요.")
-            case, payload, mode = workflow.reserve(d)
+            reserve = workflow.reserve_intake if op == "advisory.intake.run" else workflow.reserve
+            case, payload, mode = reserve(d)
             started = workflow.view(case)
             with self.lock:
                 self.busy += 1
@@ -413,6 +414,19 @@ class App:
             "advisory.attach": workflow.attach, "advisory.remove": workflow.remove,
             "advisory.preview": workflow.preview, "advisory.edit": workflow.edit,
             "advisory.approve": workflow.approve, "advisory.export": workflow.export,
+            "advisory.intake.preview": workflow.intake_preview,
+            "advisory.research.confirm": workflow.approve_research,
+            "advisory.example.read": workflow.read_example,
+            "advisory.examples.preview": workflow.examples_preview,
+            "advisory.examples.commit": workflow.examples_commit,
+            "advisory.examples.case": workflow.case_examples,
+            "advisory.guidance.list": lambda _: workflow.guidance_list(),
+            "advisory.guidance.preview": workflow.guidance_preview,
+            "advisory.guidance.propose": workflow.guidance_propose,
+            "advisory.guidance.eval_preview": workflow.guidance_eval_preview,
+            "advisory.guidance.evaluate": workflow.guidance_evaluate,
+            "advisory.guidance.score": workflow.guidance_score,
+            "advisory.guidance.activate": workflow.guidance_activate,
         }
         if op not in operations:
             raise ValueError("지원하지 않는 노무자문 작업입니다.")
@@ -734,6 +748,7 @@ def run():
                 "/": "index.html",
                 "/app.js": "app.js",
                 "/advisory.js": "advisory.js",
+                "/advisory-library.js": "advisory-library.js",
                 "/dashboard.js": "dashboard.js",
                 "/haru.png": "haru.png",
                 "/haru-face.png": "haru-face.png",

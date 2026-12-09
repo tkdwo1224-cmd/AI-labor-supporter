@@ -426,7 +426,13 @@ async function adviceAction(action, id) {
       "법제처 연결 설정",
       `<form id="advisor-configure" class="stack">
       <p>국가법령정보 공동활용센터에서 승인된 API 인증값(OC)을 입력하세요. 현재 인터넷 회선에서 실제 조회에 성공하면 이 Windows 계정에 저장합니다.</p>
-      ${adlink("공동활용센터 ↗", "https://open.law.go.kr/LSO/index.html")}
+      <details ${adviceIndex.law_configured ? "" : "open"}><summary>법제처 연결 안내</summary>
+      <ol class="connection-steps">
+      <li>${adlink("국가법령정보 공동활용센터 ↗", "https://open.law.go.kr/LSO/index.html")}에 로그인하고 <strong>OPEN API → OPEN API 신청</strong>에서 필요한 자료 유형을 신청합니다.</li>
+      <li>사용 승인을 받은 뒤 ${adlink("마이페이지 → API인증키관리 ↗", "https://open.law.go.kr/LSO/usr/usrOcInfoMod.do")}에서 현재 OC를 확인합니다. 실제 사용할 PC와 인터넷 회선으로 진행하세요.</li>
+      <li>아래에 OC를 넣고 <strong>조회 확인하고 저장</strong>을 누릅니다. 사용자 검증 오류가 나면 ${adlink("IP 접속이력 안내 ↗", "https://open.law.go.kr/LSO/support/noticeView.do?seq=6")}에서 등록 상태를 확인하세요.</li></ol>
+      <p class="muted small">승인 대기 중에도 자문 화면에서 <strong>공식 원문 직접 등록</strong>을 사용할 수 있습니다.</p>
+      </details>
       ${adfield("법제처 API 인증값", "oc", 160, "", true, "password")}${adsubmit("조회 확인하고 저장")}</form>`,
     );
   if (action === "example")

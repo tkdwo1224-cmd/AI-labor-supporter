@@ -274,7 +274,7 @@ function toolsPage() {
 function settings() {
   const s = data.settings;
   return (
-    heading("설정") +
+    heading("설정", btn("feedback", "수정 요청 보내기")) +
     `<div class="settings"><section class="card"><h2>비서 화면</h2><form class="stack" id="prefs"><div class="pair"><label>팝업 브라우저<select name="browser">${opts(
       [
         ["edge", "Microsoft Edge"],
@@ -298,6 +298,15 @@ function settings() {
 <section class="card"><h2>계정과 연동</h2>${accountRows()}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "Codex 로그인" : "Codex 설치")}</div><details class="space"><summary>고급 연동</summary><div class="item"><div class="grow"><strong>Claude 메일 요약</strong><small>${data.connections.Claude ? "키 저장됨" : "선택 사항"}</small></div>${btn("connect", "연결 설정", "secondary", "Claude")}</div></details></section>
 <section class="card stack"><h2>버전·데이터 관리</h2><p>v${E(data.version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 바탕화면의 곰 비서를 누르세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
   );
+}
+function feedbackDialog() {
+  const address = new URL("https://github.com/tkdwo1224-cmd/AI-labor-supporter/issues/new");
+  address.searchParams.set("template", "feedback.yml");
+  address.searchParams.set("app-version", "v" + data.version + (data.update.state === "pilot" ? " 시범판" : ""));
+  dialog("수정 요청 보내기", `<div class="stack"><p>오류나 개선할 점을 공개 GitHub 양식에 남기면 하루 비서 관리자가 확인합니다.</p>
+    <p class="muted">GitHub 계정으로 로그인한 뒤 직접 제출합니다. 고객사명, 계정 정보, 자문 원문은 공개 요청에서 가려 주세요.</p>
+    <div class="actions"><a class="primary" href="${E(address.href)}" target="_blank" rel="noopener noreferrer">GitHub 접수창 열기 ↗</a>
+    ${btn("feedback-copy", "요청 양식 복사")}</div></div>`);
 }
 function opts(pairs, v) {
   return pairs
@@ -600,6 +609,11 @@ document.addEventListener("click", async (ev) => {
     else if (a === "nav") navigate(id);
     else if (a === "close") closeDialog();
     else if (a === "account-overview") accountOverview();
+    else if (a === "feedback") feedbackDialog();
+    else if (a === "feedback-copy") {
+      await navigator.clipboard.writeText(`하루 비서 v${data.version}\n발생한 화면 또는 기능\n무엇이 불편했나요?\n어떤 동작을 기대했나요?`);
+      toast("요청 양식을 복사했습니다.");
+    }
     else if (a === "demo") exampleDemo();
     else if (a === "demo-new") taskDialog();
     else if (a === "restore-guide") restoreGuide();

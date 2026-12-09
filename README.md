@@ -52,6 +52,8 @@ v0.1.7 시범판은 홈에서 하루 브리핑과 추천 업무를 먼저 보여
 
 ## 빌드와 배포
 
+오류나 개선 제안은 **설정 → 수정 요청 보내기**에서 공개 GitHub 이슈로 제출할 수 있습니다. 회사·고객 식별정보와 인증 정보는 가려 주세요. [수정 요청 양식](https://github.com/tkdwo1224-cmd/AI-labor-supporter/issues/new?template=feedback.yml)
+
 Windows에서 다음 명령을 실행합니다.
 
 ```powershell

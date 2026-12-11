@@ -871,10 +871,14 @@ document.addEventListener("click", async (ev) => {
       const x = await api("update.check");
       await refresh();
       toast(x.message || "확인 완료");
+    } else if (a === "popup") {
+      const browser = $("#prefs [name=browser]").value;
+      await api("settings", {browser});
+      await api("desktop", {action: "popup", page: "settings"});
+      toast(browser === "chrome" ? "Chrome에서 비서 창을 열고 있습니다." : "Edge에서 비서 창을 열고 있습니다.");
     } else if (
       [
         "choose-folder",
-        "popup",
         "backup",
         "restore",
         "codex-login",
@@ -969,10 +973,13 @@ document.addEventListener("submit", async (e) => {
       await refresh();
     }
     if (formId === "prefs") {
+      const browserChanged = d.browser !== (data.settings.browser || "edge");
       await api("settings", { ...d, file_contents: f.file_contents.checked });
       formDirty = false;
+      if (browserChanged) await api("desktop", {action: "popup", page: "settings"});
       await refresh();
-      toast("설정을 저장했습니다.");
+      toast(browserChanged ? (d.browser === "chrome" ? "팝업 브라우저를 Chrome으로 저장했습니다." : "팝업 브라우저를 Edge로 저장했습니다.")
+        : "설정을 저장했습니다.");
     }
     if (formId === "notion-auth") {
       const account = await api("notion.authenticate", { token: d.token });

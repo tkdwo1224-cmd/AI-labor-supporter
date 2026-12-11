@@ -53,13 +53,16 @@ class SetupForm : Form
         {
             step.Text = "1 / 3  브라우저 확인";
             info.Text = "설치된 Edge 또는 Chrome을 찾고 있습니다.";
-            string browser = Desktop.FindBrowser();
-            if (browser == null)
+            if (Desktop.SavedPopupBrowser() == null)
             {
-                info.Text = "Microsoft Edge를 설치하고 있습니다…";
-                browser = await Task.Run(() => Desktop.InstallBrowser());
+                string browser = Desktop.FindBrowser();
+                if (browser == null)
+                {
+                    info.Text = "Microsoft Edge를 설치하고 있습니다…";
+                    browser = await Task.Run(() => Desktop.InstallBrowser());
+                }
+                Program.Call("settings", "browser", browser);
             }
-            Program.Call("settings", "browser", browser);
             step.Text = "2 / 3  AI 실행 환경 확인";
             info.Text = "설치된 Codex CLI를 확인하고 있습니다.";
             if (Desktop.Codex() == null)
@@ -96,7 +99,7 @@ class Pet : Form
     NotifyIcon tray = new NotifyIcon();
     readonly Image mascot = Image.FromFile(Path.Combine(Path.GetDirectoryName(Program.Installed), "app", "web", "haru.png"));
     System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
-    string browser = "edge", theme = "codex", popupBrowser = "";
+    string theme = "codex", popupBrowser = "";
     Point dragStart, start;
     bool moved, dragging, first, loginActive;
     int tick = 0;
@@ -211,6 +214,7 @@ class Pet : Form
     }
     void Popup(string page = "home")
     {
+        string browser = Desktop.SavedPopupBrowser() ?? Desktop.FindBrowser() ?? "edge";
         if (popupBrowser == browser && IsWindow(popupHandle))
         {
             Program.Call("native.navigate", "page", page);
@@ -244,7 +248,8 @@ class Pet : Form
         string exe = Desktop.Browser(browser);
         if (exe == null)
         {
-            Program.Report("선택한 브라우저를 찾을 수 없습니다.");
+            string name = browser == "chrome" ? "Google Chrome" : "Microsoft Edge";
+            Program.Report("설치된 " + name + " 브라우저를 찾을 수 없습니다. 설치한 뒤 비서 창을 다시 열어 주세요.");
             return;
         }
         string profile = Path.Combine(Program.Root, "browser", browser);
@@ -270,7 +275,6 @@ class Pet : Form
             if (tick++ % 3 != 0)
                 return;
             var r = Program.Call("native.poll");
-            browser = (string)r["browser"];
             string next = (string)r["theme"];
             if (next != theme)
             {
@@ -319,7 +323,7 @@ class Pet : Form
             }
             var cmd = (Dictionary<string, object>)r["command"];
             if (cmd.ContainsKey("action"))
-                HandleCommand(cmd);
+                HandleCommand(cmd, (string)r["browser"]);
         }
         catch (Exception ex)
         {
@@ -333,7 +337,7 @@ class Pet : Form
                 Debug.WriteLine(ex.Message);
         }
     }
-    async void HandleCommand(Dictionary<string, object> c)
+    async void HandleCommand(Dictionary<string, object> c, string browser)
     {
         try
         {
@@ -354,7 +358,7 @@ class Pet : Form
                 return;
             }
             if (a == "popup")
-                Popup();
+                Popup(c.ContainsKey("page") && (string)c["page"] == "settings" ? "settings" : "home");
             if (a == "choose-folder")
                 using (var dlg =
                            new FolderBrowserDialog { Description = "검색할 폴더 선택" }) if (dlg.ShowDialog(this) ==

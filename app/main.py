@@ -784,7 +784,12 @@ class App:
                 "restore",
             ):
                 raise ValueError("알 수 없는 데스크톱 명령입니다.")
-            self.petter.put({"action": d["action"]})
+            command = {"action": d["action"]}
+            if command["action"] == "popup" and d.get("page") == "settings":
+                command["page"] = "settings"
+            self.petter.put(command)
+        elif op == "native.popup_browser":
+            return {"browser": s.settings().get("browser")}
         elif op == "native.poll":
             try:
                 cmd = self.petter.get_nowait()
@@ -989,7 +994,7 @@ def run():
                 op = d.pop("op")
                 if op.startswith("native.") and not is_native:
                     return self.reply(403, {})
-                counted = op not in ("state", "native.poll", "native.ack")
+                counted = op not in ("state", "native.poll", "native.ack", "native.popup_browser")
                 if counted:
                     with app.lock:
                         if (app.ready_update or {}).get("state") == "applying":

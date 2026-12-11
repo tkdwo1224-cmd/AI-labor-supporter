@@ -339,6 +339,11 @@ static class Desktop
         return new[] { "edge", "chrome" }.FirstOrDefault(id => Browser(id) != null);
     }
 
+    internal static string SavedPopupBrowser()
+    {
+        return (string)Program.Call("native.popup_browser")["browser"];
+    }
+
     internal static void OpenResearch(string browser, string address)
     {
         string exe = Browser(browser);

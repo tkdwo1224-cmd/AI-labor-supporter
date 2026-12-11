@@ -74,6 +74,18 @@ class ResearchBrowserTests(unittest.TestCase):
                 "expired",
             )
 
+    def test_popup_browser_uses_current_saved_selection_after_restart(self):
+        self.assertIsNone(self.app.dispatch("native.popup_browser", {})["browser"])
+        self.app.dispatch("settings", {"browser": "edge"})
+        self.app.dispatch("desktop", {"action": "popup", "page": "settings"})
+        self.app.dispatch("settings", {"browser": "chrome"})
+        self.assertEqual(self.app.dispatch("native.popup_browser", {}), {"browser": "chrome"})
+        self.assertEqual(self.app.dispatch("native.poll", {})["command"],
+                         {"action": "popup", "page": "settings"})
+        restarted = App(self.app.store.folder)
+        self.assertEqual(restarted.dispatch("native.popup_browser", {}), {"browser": "chrome"})
+        self.assertEqual(restarted.state()["settings"]["browser"], "chrome")
+
     def test_document_registration_reuses_only_the_case_bound_public_read(self):
         record = {
             "target": "prec",

@@ -18,6 +18,7 @@ import ai
 from dashboard import Dashboard
 from advisory import Advisory, CATEGORIES, TERMS
 from advisory_archive import AdvisoryArchive
+from chat_help import help_reply
 from connections import Connections, protect
 from google_workspace import Google
 from personal_calendar import PersonalCalendar, proposal, seoul_now
@@ -95,7 +96,7 @@ class App:
     def state(self):
         opts = self.store.settings()
         tasks = self.store.tasks()
-        messages = self.store.listing("messages")
+        messages = self.chat_messages()
         configured = self.conn.configured()
         notion = self.conn.notion_state()
         return {
@@ -280,6 +281,68 @@ class App:
                 self.busy -= 1
             self.tool_lock.release()
 
+    @staticmethod
+    def private_chat(payload):
+        return json.loads(protect(payload, decrypt=True))
+
+    def feedback_draft(self):
+        with self.store.db() as db:
+            row = db.execute("SELECT payload FROM feedback_draft WHERE id=1").fetchone()
+        if row:
+            try:
+                return json.loads(protect(row[0], decrypt=True))
+            except ValueError:
+                pass  # A draft restored from a different Windows account cannot be opened here.
+        return {}
+
+    def save_feedback(self, data):
+        fields = {"kind": 20, "title": 120, "details": 2400, "expected": 600}
+        values = {k: str(data.get(k) or "").strip() for k in fields}
+        if values["kind"] not in ("오류", "사용성 개선", "기능 제안"):
+            raise ValueError("VOC 유형을 선택해 주세요.")
+        if any(len(values[k]) > limit for k, limit in fields.items()):
+            raise ValueError("VOC 제목 또는 본문의 길이를 확인해 주세요.")
+        if data.get("preview") and not (values["title"] and values["details"]):
+            raise ValueError("제목과 수정 요청 내용을 입력해 주세요.")
+        payload = protect(json.dumps(values, ensure_ascii=False).encode())
+        with self.store.db() as db:
+            db.execute("INSERT OR REPLACE INTO feedback_draft VALUES(1,?)", (payload,))
+        return values
+
+    def chat_messages(self, *, limit=100, include_private=True):
+        where = "" if include_private else "WHERE p.message_id IS NULL"
+        with self.store.db() as db:
+            rows = db.execute(f"""SELECT m.*,p.payload AS private_payload
+                FROM messages m LEFT JOIN chat_private p ON p.message_id=m.id
+                {where} ORDER BY m.id DESC LIMIT ?""", (limit,)).fetchall()
+        messages = []
+        for row in reversed(rows):
+            message = dict(row)
+            payload = message.pop("private_payload")
+            if payload is not None:
+                try:
+                    message.update(self.private_chat(payload))
+                except ValueError:
+                    message["body"] = "이 Windows 계정에서 비공개 채팅을 열 수 없습니다."
+            messages.append(message)
+        return messages
+
+    def save_chat(self, text, reply, action, token, tool, *, memo=None, private=False):
+        with self.store.db() as db:
+            insert = "INSERT INTO messages(role,body,at) VALUES(?,?,?)"
+            user_id = db.execute(insert, ("user", "" if private else text, now())).lastrowid
+            reply_id = db.execute(insert, ("assistant", "" if private else reply, now())).lastrowid
+            if private:
+                for ident, row in ((user_id, {"body": text}), (reply_id, {"body": reply, "action": action})):
+                    db.execute("INSERT INTO chat_private VALUES(?,?)",
+                               (ident, protect(json.dumps(row, ensure_ascii=False).encode())))
+            if memo:
+                self.memos.from_chat(db, user_id, memo, now())
+            if token:
+                db.execute("INSERT INTO chat_requests VALUES(?,?,?,?,?)",
+                           (token, user_id, reply_id, json.dumps(None if private else action), tool or ""))
+        return {"answer": reply, "action": action}
+
     def chat(self, d):
         if not self.chat_lock.acquire(False):
             raise ValueError("진행 중인 답변을 기다려 주세요.")
@@ -293,13 +356,27 @@ class App:
                 if not isinstance(token, str) or not 1 <= len(token) <= 80:
                     raise ValueError("메시지 전송 ID를 확인해 주세요.")
                 with self.store.db() as c:
-                    previous = c.execute("""SELECT u.body AS original,a.body AS answer,r.action,r.tool
+                    previous = c.execute("""SELECT u.body AS original,a.body AS answer,r.action,r.tool,
+                        up.payload AS private_question,ap.payload AS private_reply
                         FROM chat_requests r JOIN messages u ON u.id=r.user_id
-                        JOIN messages a ON a.id=r.reply_id WHERE r.token=?""", (token,)).fetchone()
+                        JOIN messages a ON a.id=r.reply_id
+                        LEFT JOIN chat_private up ON up.message_id=u.id
+                        LEFT JOIN chat_private ap ON ap.message_id=a.id WHERE r.token=?""", (token,)).fetchone()
                 if previous:
-                    if previous["original"] != text or previous["tool"] != (tid or ""):
+                    original = (self.private_chat(previous["private_question"])["body"]
+                                if previous["private_question"] is not None else previous["original"])
+                    if original != text or previous["tool"] != (tid or ""):
                         raise ValueError("다른 메시지에 사용된 전송 ID입니다.")
+                    if previous["private_reply"] is not None:
+                        replay = self.private_chat(previous["private_reply"])
+                        return {"answer": replay["body"], "action": replay["action"]}
                     return {"answer": previous["answer"], "action": json.loads(previous["action"])}
+            recent = self.chat_messages(limit=1)
+            prior_action = recent[0].get("action") if recent else None
+            local = help_reply(text, prior_action) or self.archive.chat_lookup(text, prior_action)
+            if local:
+                reply, action = local
+                return self.save_chat(text, reply, action, token, tid, private=True)
             instruction = ""
             if tid:
                 with self.store.db() as c:
@@ -315,7 +392,7 @@ class App:
                     + row["instructions"]
                     + self.tool_context(row["inbox"])
                 )
-            history = self.store.listing("messages")[-8:]
+            history = self.chat_messages(limit=8, include_private=False)
             tasks = [
                 {k: t[k] for k in ("id", "title", "due", "status")}
                 for t in self.store.tasks()
@@ -337,6 +414,7 @@ class App:
                 'Google Drive 파일 검색이나 문서 참고 요청은 {answer,action:"drive",query:"Drive에서 찾을 검색어",brief:"문서 작성 요청"}으로 답한다. '
                 'PC 파일 찾기 요청은 {answer,action:"search",query:"찾을 파일의 핵심 단어"} JSON으로 답한다. '
                 "모든 답변은 JSON 객체로 반환한다. 일반 질문도 answer 필드에 답하고 action은 null이다. "
+                "하루 비서 내장 기능의 존재나 저장 방식을 추측하지 않는다. 기능 안내가 필요하면 기능 이름과 ‘설명해줘’를 입력하도록 안내한다. "
                 "추가 필드 memo는 null 또는 {body,quote}다. 현재 사용자 메시지에 명시된 업무 결정, "
                 "할 일, 기억 요청만 한 줄로 요약해 body에 넣고 근거가 되는 사용자 원문을 quote에 그대로 넣는다. "
                 "일반 질문, 인사, 가정, 검색 요청, 네 답변이나 과거 대화만으로는 메모를 만들지 않는다. "
@@ -408,16 +486,7 @@ class App:
                     reply = "‘" + query + "’ 검색 결과를 PC에서 확인할 수 있습니다."
             except ValueError:
                 pass
-            with self.store.db() as c:
-                insert = "INSERT INTO messages(role,body,at) VALUES(?,?,?)"
-                user_id = c.execute(insert, ("user", text, now())).lastrowid
-                reply_id = c.execute(insert, ("assistant", reply, now())).lastrowid
-                if memo:
-                    self.memos.from_chat(c, user_id, memo, now())
-                if token:
-                    c.execute("INSERT INTO chat_requests VALUES(?,?,?,?,?)",
-                              (token, user_id, reply_id, json.dumps(action), tid or ""))
-            return {"answer": reply, "action": action}
+            return self.save_chat(text, reply, action, token, tid, memo=memo)
         finally:
             self.chat_lock.release()
 
@@ -520,6 +589,8 @@ class App:
             self.dashboard.refresh_news(force=True)
             return {}
         personal = {
+            "feedback.draft": self.feedback_draft,
+            "feedback.save": lambda: self.save_feedback(d),
             "google.start": lambda: self.google.start(d),
             "google.progress": lambda: self.google.progress(d.get("flow")),
             "google.disconnect": lambda: self.google.disconnect(d.get("feature")) or {},

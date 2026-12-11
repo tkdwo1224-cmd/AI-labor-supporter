@@ -62,6 +62,7 @@ let previousState = "",
   formDirty = false,
   toastTimer = 0,
   lastTheme = "";
+let feedbackPrepared;
 const requestedPage = new URLSearchParams(location.search).get("page");
 if (Object.hasOwn(pages, requestedPage)) view = requestedPage;
 selectedTool = new URLSearchParams(location.search).get("tool") || "";
@@ -214,16 +215,37 @@ function inbox() {
       : empty("계정을 연결하고 자료를 가져오세요."))
   );
 }
+function chatLinks(message) {
+  const action = message.action;
+  if (!action) return "";
+  if (action.action === "feature_help") {
+    return '<div class="actions chat-links">' + action.links.map(row =>
+      row.page === "feedback" ? btn("feedback", "VOC 입력") :
+      Object.hasOwn(pages, row.page) ? btn("nav", E(pages[row.page]) + " 열기", "secondary", row.page) : ""
+    ).join("") + "</div>";
+  }
+  if (action.action === "archive_answer") {
+    return '<div class="actions chat-links">' + wbtn("archive-read", "자문 기록 열기", action.id) + "</div>";
+  }
+  if (action.action === "archive_search") {
+    return '<div class="chat-links">' + action.records.map((row, i) =>
+      wrow((i + 1) + ". " + row.question, [row.client, row.answered_on || row.inquiry_on, archiveStatus(row.status)]
+        .filter(Boolean).join(" · "), wbtn("archive-read", "기록 열기", row.id))).join("") +
+      '<div class="actions">' + btn("chat-archive", "보관함에서 검색 결과 보기", "secondary", message.id) + "</div></div>";
+  }
+  return "";
+}
 function chat() {
   const memos = new Map(data.memos.map(m => [m.message_id, m]));
   const list = data.messages
     .map(
       (m) =>
-        `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${m.role === "assistant" ? '<img class="chat-pet" src="/haru.png" alt="하루 비서">' : ""}${E(m.body)}</div>${memos.has(m.id) ? memoControls(memos.get(m.id)) : ""}`,
+        `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${m.role === "assistant" ? '<img class="chat-pet" src="/haru.png" alt="하루 비서">' : ""}${E(m.body)}</div>${chatLinks(m)}${memos.has(m.id) ? memoControls(memos.get(m.id)) : ""}`,
     )
     .join("");
   return (
-    heading("채팅", '<div class="actions">' + btn("chat-advice", "자문 작성") + btn("nav", "내 메모 관리", "secondary", "memos") + "</div>") +
+    heading("채팅", '<div class="actions">' + btn("chat-advice", "자문 작성") + btn("nav", "내 메모 관리", "secondary", "memos") +
+      btn("feedback", "VOC 입력") + "</div>") +
     `<label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
       .filter((t) => t.enabled)
       .map(
@@ -231,7 +253,7 @@ function chat() {
           `<option value="${E(t.id)}" ${selectedTool === t.id ? "selected" : ""}>${E(t.name)}</option>`,
       )
       .join("")}</select></label>` +
-    (list || empty("일정에 대해 묻거나 사용할 도구를 선택해 보세요.")) +
+    (list || empty("‘하루 비서 기능 알려줘’ 또는 ‘임금 자문 찾아줘’처럼 물어보세요.")) +
     (chatPending
       ? `<div class="msg user">${E(chatPending)}</div><p class="muted">답변을 작성하고 있습니다…</p>`
       : "") +
@@ -283,7 +305,7 @@ function toolsPage() {
 function settings() {
   const s = data.settings;
   return (
-    heading("설정", btn("feedback", "수정 요청 보내기")) +
+    heading("설정", btn("feedback", "VOC 입력")) +
     `<div class="settings"><section class="card"><h2>비서 화면</h2><form class="stack" id="prefs"><div class="pair"><label>팝업 브라우저<select name="browser">${opts(
       [
         ["edge", "Microsoft Edge"],
@@ -308,14 +330,38 @@ function settings() {
 <section class="card stack"><h2>버전·데이터 관리</h2><p>v${E(data.version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 바탕화면의 곰 비서를 누르세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
   );
 }
-function feedbackDialog() {
+function feedbackDialog(draft) {
+  const kinds = ["오류", "사용성 개선", "기능 제안"].map(value => [value, value]);
+  dialog("VOC 입력", `<form id="feedback-form" class="stack">
+    ${wselect("유형", "kind", kinds, draft.kind || "오류")}
+    ${wfield("제목", "title", draft.title, "text", 'required maxlength="120"')}
+    ${wtext("발생한 상황이나 개선할 점", "details", draft.details, 2400, true)}
+    ${wtext("기대하는 동작 · 선택", "expected", draft.expected, 600)}
+    <div class="actions"><button type="submit" class="primary" value="preview">접수 내용 확인</button>
+    <button type="submit" class="secondary" value="draft" formnovalidate>PC에 임시 저장</button></div></form>`);
+}
+function feedbackPreview(draft) {
   const address = new URL("https://github.com/tkdwo1224-cmd/AI-labor-supporter/issues/new");
+  const version = "v" + data.version + (data.update.state === "pilot" ? " 시범판" : "");
   address.searchParams.set("template", "feedback.yml");
-  address.searchParams.set("app-version", "v" + data.version + (data.update.state === "pilot" ? " 시범판" : ""));
-  dialog("수정 요청 보내기", `<div class="stack"><p>오류나 개선할 점을 공개 GitHub 양식에 남기면 하루 비서 관리자가 확인합니다.</p>
-    <p class="muted">GitHub 계정으로 로그인한 뒤 직접 제출합니다. 고객사명, 계정 정보, 자문 원문은 공개 요청에서 가려 주세요.</p>
+  address.searchParams.set("title", draft.title);
+  address.searchParams.set("app-version", version);
+  address.searchParams.set("request-type", draft.kind);
+  address.searchParams.set("browser", (data.settings.browser || "edge") === "chrome" ? "Google Chrome" : "Microsoft Edge");
+  address.searchParams.set("details", draft.details);
+  if (draft.expected) address.searchParams.set("expected", draft.expected);
+  const clipboardNeeded = address.href.length > 5000;
+  if (clipboardNeeded) {
+    address.searchParams.delete("details");
+    address.searchParams.delete("expected");
+  }
+  feedbackPrepared = `하루 비서 ${version}\n유형: ${draft.kind}\n제목: ${draft.title}\n\n발생한 상황이나 개선할 점\n${draft.details}`
+    + (draft.expected ? "\n\n기대하는 동작\n" + draft.expected : "");
+  dialog("VOC 접수 내용 확인", `<div class="stack"><p>작성한 내용은 이 PC에 임시 저장되었습니다. 공개 GitHub 양식에 제출하기 전에 고객사명, 계정 정보, 자문 원문을 가려 주세요.</p>
+    <pre class="ad-preview" tabindex="0">${E(feedbackPrepared)}</pre>
+    ${clipboardNeeded ? '<p>본문이 길어 GitHub 양식에 붙여넣을 수 있도록 작성 내용을 복사해 주세요.</p>' : ""}
     <div class="actions"><a class="primary" href="${E(address.href)}" target="_blank" rel="noopener noreferrer">GitHub 접수창 열기 ↗</a>
-    ${btn("feedback-copy", "요청 양식 복사")}</div></div>`);
+    ${btn("feedback-copy", "작성 내용 복사")}${btn("feedback", "돌아가 수정")}</div></div>`);
 }
 function opts(pairs, v) {
   return pairs
@@ -631,10 +677,10 @@ document.addEventListener("click", async (ev) => {
     else if (a === "nav") navigate(id);
     else if (a === "close") closeDialog();
     else if (a === "account-overview") accountOverview();
-    else if (a === "feedback") feedbackDialog();
+    else if (a === "feedback") feedbackDialog(await api("feedback.draft"));
     else if (a === "feedback-copy") {
-      await navigator.clipboard.writeText(`하루 비서 v${data.version}\n발생한 화면 또는 기능\n무엇이 불편했나요?\n어떤 동작을 기대했나요?`);
-      toast("요청 양식을 복사했습니다.");
+      await navigator.clipboard.writeText(feedbackPrepared);
+      toast("VOC 작성 내용을 복사했습니다.");
     }
     else if (a === "demo") exampleDemo();
     else if (a === "demo-new") taskDialog();
@@ -784,6 +830,11 @@ document.addEventListener("click", async (ev) => {
     } else if (a === "rollback") {
       await api("tool.rollback", { id });
       await refresh();
+    } else if (a === "chat-archive") {
+      const action = data.messages.find(message => String(message.id) === id)?.action;
+      if (action?.action !== "archive_search") return;
+      archiveFilters = action.filters;
+      navigate("archive");
     } else if (a === "chat-action") {
       const v = lastAction;
       if (!v) return;
@@ -870,10 +921,17 @@ document.addEventListener("submit", async (e) => {
   const f = e.target,
     formId = f.getAttribute("id") || "",
     d = Object.fromEntries(new FormData(f)),
-    b = f.querySelector("button[type=submit],button:not([type])");
+    b = e.submitter || f.querySelector("button[type=submit],button:not([type])");
   if (b) b.disabled = true;
   working = true;
   try {
+    if (formId === "feedback-form") {
+      const preview = b?.value !== "draft";
+      const draft = await api("feedback.save", {...d, preview});
+      if (preview) feedbackPreview(draft);
+      else toast("이 PC에 임시 저장했습니다.");
+      return;
+    }
     if (formId.startsWith("ws-")) {
       await workspaceSubmit(f, d);
       return;
@@ -968,7 +1026,8 @@ document.addEventListener("submit", async (e) => {
         sessionStorage.setItem("chat-retry", JSON.stringify(request));
         const result = await api("chat", request);
         sessionStorage.removeItem("chat-retry");
-        lastAction = result.action || null;
+        lastAction = ["feature_help", "archive_search", "archive_answer"].includes(result.action?.action)
+          ? null : result.action || null;
       } catch (err) {
         if ($("#ask") && !$("#ask").value) $("#ask").value = text;
         throw err;

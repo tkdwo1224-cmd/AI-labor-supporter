@@ -44,6 +44,9 @@ class Store:
                 CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,role TEXT,body TEXT,at TEXT);
                 CREATE TABLE IF NOT EXISTS chat_requests(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
                     reply_id INTEGER NOT NULL, action TEXT NOT NULL, tool TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS chat_private(message_id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS feedback_draft(
+                    id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS memos(message_id INTEGER PRIMARY KEY, body TEXT NOT NULL, at TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS dashboard_cache(name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS tools(id TEXT PRIMARY KEY,name TEXT,kind TEXT,

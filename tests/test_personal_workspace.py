@@ -208,3 +208,61 @@ class PersonalWorkspaceTests(unittest.TestCase):
         self.assertEqual(unseal(key, data, b"memo"), b"private data")
         with self.assertRaises(ValueError):
             unseal(key, data[:-1] + bytes([data[-1] ^ 1]), b"memo")
+
+    def test_chat_feature_help_uses_current_product_guidance(self):
+        examples = {
+            "자문 보관함 설명해줘": ("archive", "생성·수정·승인한 답변"),
+            "하루 비서의 자문보관함 기능 설명해": ("archive", "자문 보관함"),
+            "구글 계정 로그인으로 자동 동기화 불가한가": ("google", "최초 권한 승인"),
+            "Notion 페이지 어떻게 가져와?": ("notion", "연결 추가"),
+            "PC가 꺼지면 Gmail 일일 요약 받는 방법": ("reminder", "Apps Script"),
+            "VOC는 어디서 입력할 수 있어?": ("feedback", "VOC 입력"),
+        }
+        with patch("main.ai.ask") as ask:
+            for prompt, (topic, detail) in examples.items():
+                with self.subTest(prompt=prompt):
+                    result = self.app.chat({"text": prompt})
+                    self.assertIn(topic, result["action"]["topics"])
+                    self.assertIn(detail, result["answer"])
+            self.assertIn("메모", self.app.chat({"text": "하루 비서 기능 알려줘"})["answer"])
+            self.assertIn("기능 목록", self.app.chat({"text": "하루 비서에서 Slack 연동이 가능해?"})["answer"])
+            ask.assert_not_called()
+
+    def test_chat_archive_lookup_and_answers_are_private(self):
+        workflow = self.app.advisory
+        category = next(iter(__import__("advisory").CATEGORIES))
+        case = workflow.save_case({"category": category, "workflow": True,
+                                   "client": "테스트자문사", "question": "통상임금 질의"})
+        case.update(status="approved", draft={"claims": [{"analysis": "보관된 테스트 승인 답변"}]})
+        workflow._write(case, "collecting")
+        request = {"text": "테스트자문사 임금 자문 찾아줘", "request_id": "archive-lookup-retry"}
+        with patch("main.ai.ask") as ask:
+            result = self.app.chat(request)
+            self.assertEqual(result["action"]["action"], "archive_search")
+            self.assertEqual(result["action"]["records"][0]["id"], case["id"])
+            restarted = App(self.root / "first")
+            self.assertEqual(restarted.chat(request), result)
+            self.assertEqual(restarted.state()["messages"][-1]["action"], result["action"])
+            followup = restarted.chat({"text": "첫 번째 답변 보여줘"})
+            self.assertIn("보관된 테스트 승인 답변", followup["answer"])
+            self.assertIn("승인본", followup["answer"])
+            self.assertEqual(followup["action"]["id"], case["id"])
+            ask.assert_not_called()
+        with self.app.store.db() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT body FROM messages")], [""] * 4)
+        with patch("main.ai.ask", return_value='{"answer":"등록된 일정입니다."}') as ask:
+            self.assertEqual(self.app.chat({"text": "오늘 일정 알려줘"})["answer"], "등록된 일정입니다.")
+            prompt = ask.call_args.args[0]
+            self.assertNotIn("테스트자문사", prompt)
+            self.assertNotIn("보관된 테스트 승인 답변", prompt)
+
+    def test_voc_draft_persists_and_validates_before_preview(self):
+        self.assertEqual(self.app.dispatch("feedback.draft", {}), {})
+        draft = {"kind": "오류", "title": "테스트 요청", "details": "채팅에서 확인한 동작", "expected": "기능 안내"}
+        self.assertEqual(self.app.dispatch("feedback.save", {**draft, "preview": True}), draft)
+        self.assertEqual(App(self.root / "first").dispatch("feedback.draft", {}), draft)
+        with self.app.store.db() as db:
+            stored = db.execute("SELECT payload FROM feedback_draft").fetchone()[0]
+        self.assertNotIn(draft["details"].encode(), stored)
+        with self.assertRaises(ValueError):
+            self.app.dispatch("feedback.save", {**draft, "title": "", "preview": True})

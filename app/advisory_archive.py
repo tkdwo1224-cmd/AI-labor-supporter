@@ -18,6 +18,10 @@ from storage import now
 HEADER = b"HARU-ADVISORY-1\0"
 MAX_ARCHIVE = 32_000_000
 TYPES = {"text", "date", "select", "tags"}
+CHAT_ORDINALS = {"첫": 1, "한": 1, "두": 2, "세": 3, "네": 4, "다섯": 5}
+CHAT_ORDINAL = re.compile(r"([1-5]|첫|한|두|세|네|다섯)\s*(?:번\s*째|번)(?:\s*(?:결과|자문|질의|답변|승인본|기록))?")
+CHAT_FIND = re.compile(r"찾(?:아|기)|검색|조회|보여|열(?:어|기)|확인해|꺼내")
+CHAT_ARCHIVE = re.compile(r"자문\s*(?:보관함|기록|내역|이력)|(?:기존|이전|예전|과거|최근|유사|지난|저장된)\s*자문")
 
 
 def text(value, limit=180):
@@ -150,6 +154,61 @@ class AdvisoryArchive:
                             | {"matched": [w for w in sorted(words) if w in keywords(
                                 " ".join([row["question"], row["answer"], *row["issues"]]))]}
                             for _, row in matches[:100]]}
+
+    def chat_lookup(self, message, previous):
+        action = (previous or {}).get("action")
+        ordinal = CHAT_ORDINAL.search(message)
+        if ordinal and action in ("archive_search", "archive_answer") and CHAT_FIND.search(message):
+            key = ordinal[1]
+            index = (int(key) if key.isdecimal() else CHAT_ORDINALS[key]) - 1
+            rows = previous["records"]
+            if index >= len(rows):
+                return f"채팅에 표시된 자문은 {len(rows)}건입니다. 표시된 번호를 골라주세요.", previous
+            ident = rows[index]["id"]
+            record = self.get(ident)
+            status = {"approved": "승인본", "reference": "기존 참고 답변",
+                      "reviewed": "승인 대기 답변", "edited": "재검수 대기 답변",
+                      "blocked": "검토 보류 답변", "running": "작성·검수 중 초안",
+                      "interrupted": "처리가 중단된 초안"}.get(record["status"], "저장된 답변")
+            body = record["answer"]
+            if not body:
+                reply = "이 사안에는 아직 저장된 답변이 없습니다. 보관함에서 질의와 이력을 확인할 수 있습니다."
+            else:
+                reply = f"{index + 1}번째 자문 · {status}\n{body[:3500]}"
+                if len(body) > 3500:
+                    reply += "\n전체 답변은 자문 기록을 열어 확인할 수 있습니다."
+            return reply, {**previous, "action": "archive_answer", "id": ident}
+
+        has_archive = CHAT_ARCHIVE.search(message)
+        direct = re.search(r"자문\s*(?:(?:을|을\s*다시|다시)\s*)?(?:찾아|검색|조회|보여|확인)", message)
+        if not CHAT_FIND.search(message) or not (has_archive or direct):
+            return None
+        if re.search(r"자문\s*(?:보관함|기록|내역|이력)", message) is None and re.search(
+                r"자문\s*(?:법령|판례|법률|공식\s*근거|양식|템플릿|파일)", message):
+            return None
+        query = CHAT_ARCHIVE.sub(" ", message)
+        query = re.sub(r"하루\s*비서(?:의|에서)?|채팅(?:으로|에서)?|보관함(?:의|에서)?|"
+                       r"(?:승인된|승인본(?:만)?|최근|지난|예전|과거|이전)\s*|"
+                       r"관련(?:된)?|\b자문(?:을|건)?\b|찾아\s*(?:줘|주세요|보기)?|"
+                       r"(?:검색|조회|확인)\s*(?:해\s*(?:줘|주세요)?)?|"
+                       r"(?:보여|열어|꺼내)\s*(?:줘|주세요)?", " ", query)
+        query = re.sub(r"(?:^|\s)(?:에서|다시|좀|만|을|를|의|에\s*대한)(?=\s|$)", " ", query)
+        query = " ".join(query.strip(" ?.!,").split())[:180]
+        filters = {"query": query}
+        if re.search(r"승인된|승인본", message):
+            filters["status"] = "approved"
+        result = self.find(filters)
+        results = [{k: row[k] for k in ("id", "client", "inquiry_on", "answered_on", "status")}
+                   | {"question": row["question"][:140]} for row in result["records"][:5]]
+        count = result["total"]
+        if count:
+            reply = f"자문 보관함에서 {count}건을 찾았습니다."
+            if count > len(results):
+                reply += f" 채팅에는 상위 {len(results)}건을 표시합니다."
+            reply += " 기록을 열거나 ‘첫 번째 답변 보여줘’라고 입력할 수 있습니다."
+        else:
+            reply = "일치하는 자문이 없습니다. 자문처나 쟁점을 다른 검색어로 입력해 보세요."
+        return reply, {"action": "archive_search", "filters": filters, "records": results}
 
     def get(self, ident):
         with self.store.db() as db:

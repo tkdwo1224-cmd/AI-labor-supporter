@@ -554,6 +554,13 @@ dialog::backdrop {
 .msg.assistant {
   padding-left: 0;
 }
+.chat-links {
+  max-width: 93%;
+  margin: 0 0 12px;
+}
+.chat-links:empty {
+  display: none;
+}
 .drop {
   border: 1.5px dashed var(--line);
   background: var(--surface);

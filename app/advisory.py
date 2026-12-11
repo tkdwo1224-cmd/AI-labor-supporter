@@ -192,6 +192,12 @@ class Advisory:
 
     def save_case(self, d):
         removed = _terms(d.get("redact_terms"))
+        client = _limit(d.get("client"), 100, "자문처")
+        inquiry = legal_date(d.get("inquiry_on"))
+        if d.get("inquiry_on") and not inquiry:
+            raise ValueError("문의일을 확인해 주세요.")
+        if client:
+            removed.append(client)
         category = d.get("category")
         if category not in CATEGORIES:
             raise ValueError("시범 분야를 선택해 주세요.")
@@ -231,12 +237,18 @@ class Advisory:
                 advanced_notes="",
                 initial_draft=None,
             )
+            if "client" in d:
+                case["client"] = client
+            if "inquiry_on" in d:
+                case["inquiry_on"] = inquiry
             return self.view(self._write(case, previous))
         case = dict(
             fields,
             category=category,
             event_date=event,
             workflow=workflow,
+            client=client,
+            inquiry_on=inquiry or now()[:10],
             stage="intake",
             sources=[],
             searches=[],
@@ -408,7 +420,7 @@ class Advisory:
                 if score:
                     ranked.append((score, item))
         ranked.sort(key=lambda pair: (pair[0], pair[1].get("authored_on", "")), reverse=True)
-        return [
+        imported = [
             {
                 "id": item["id"],
                 "question": redact(item["question"][:450]),
@@ -418,6 +430,8 @@ class Advisory:
             }
             for _, item in ranked[:4]
         ]
+        archive = getattr(self, "archive", None)
+        return (archive.examples(case) + imported)[:4] if archive else imported
 
     def case_examples(self, d):
         return {"items": self._examples(self.get(d["id"]))}
@@ -639,6 +653,18 @@ class Advisory:
         )[-30:]
         return {**result, "case": self.view(self._write(case, previous))}
 
+    def lbox_case(self, d):
+        number = re.sub(r"\s+", "", str(d.get("number", "")))
+        if not re.fullmatch(r"(?:19|20)\d{2}[가-힣]{1,6}\d{1,9}", number):
+            raise ValueError("엘박스에서 복사한 사건번호만 입력해 주세요. 예시 2023다12345")
+        self._editable(d)
+        result = self.search({**d, "query": number, "target": "prec", "purpose": "primary",
+                              "public_query": True, "exact_ref": True})
+        result["number"] = number
+        result["rows"] = [row for row in result["rows"]
+                          if re.sub(r"\s+", "", row.get("reference_number", "")) == number]
+        return result
+
     def fetch(self, d):
         self.get(d["id"])
         row = self._fetch_source(d)
@@ -854,6 +880,9 @@ class Advisory:
             if not isinstance(ids, list) or len(ids) > 4 or not all(isinstance(x, str) for x in ids):
                 raise ValueError("참고 자문은 네 건까지 선택할 수 있습니다.")
             available = {row["id"]: row for row in self._examples(case)} if ids else {}
+            archive = getattr(self, "archive", None)
+            if archive and ids:
+                available.update((row["id"], row) for row in archive.examples(case, ids))
             if set(ids) - available.keys():
                 raise ValueError("선택한 참고 자문을 다시 확인해 주세요.")
             examples = [available[ident] for ident in dict.fromkeys(ids)]
@@ -1092,7 +1121,7 @@ class Advisory:
                 if draft:
                     if mode == "generate" and not case.get("initial_draft"):
                         case["initial_draft"] = json.loads(_dump(draft))
-                    case.update(status="running", stage="review")
+                    case.update(status="running", stage="review", pending_draft=draft)
                     case = self._write(case, "running")
                     try:
                         notes = self._review(payload, draft)
@@ -1124,6 +1153,7 @@ class Advisory:
             )
         if case["status"] == "blocked":
             case["stage"] = "hold"
+        case.pop("pending_draft", None)
         self._write(case, "running")
 
     def fail(self, ident):

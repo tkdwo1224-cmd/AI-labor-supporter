@@ -665,6 +665,11 @@ a {
 }
 
 .rail-brand, .nav-label { display: none; }
+.relation-graph { width: 100%; max-width: 600px; display: block; margin: 10px auto; }
+.relation-graph line { stroke: var(--accent); stroke-width: 1.5; opacity: 0.6; }
+.relation-graph circle { fill: var(--accent); }
+.relation-graph text { fill: #fff; font-size: 12px; }
+.relation-graph .relation-center { opacity: 0.88; }
 #rail { overflow-y: auto; }
 #rail button { flex-shrink: 0; }
 #rail button.active::after { background: var(--accent); }

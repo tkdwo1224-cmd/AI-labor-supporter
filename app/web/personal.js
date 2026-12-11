@@ -1,0 +1,466 @@
+"use strict";
+
+const workspaceFeatures = {
+  calendar: "Google 캘린더",
+  drive: "Google Drive 검색",
+  drive_write: "Google Drive에 새 파일 저장",
+  memo: "내 PC 간 메모 동기화",
+};
+let memoData;
+let driveResult = null;
+let driveQuery = "";
+let driveBrief = "";
+let latestDriveDraft;
+let archiveData;
+let archiveFilters = {};
+let archiveRecord;
+let editingField = null;
+
+const wbtn = (action, title, id = "", style = "secondary") => btn("ws-" + action, title, style, id);
+const wfield = (label, name, value = "", type = "text", extra = "") =>
+  '<label>' + E(label) + '<input type="' + type + '" name="' + name + '" value="' + E(value) + '" ' + extra + '></label>';
+const wtext = (label, name, value = "", max = 1000, required = false) =>
+  '<label>' + E(label) + '<textarea name="' + name + '" maxlength="' + max + '" rows="4" ' +
+  (required ? "required" : "") + '>' + E(value) + '</textarea></label>';
+const wselect = (label, name, choices, current) =>
+  '<label>' + E(label) + '<select name="' + name + '">' + opts(choices, current) + '</select></label>';
+const wsubmit = (label) => '<button type="submit" class="primary">' + E(label) + '</button>';
+const wcheck = (label, name = "confirmed") =>
+  '<label class="inline"><input type="checkbox" required name="' + name + '">' + E(label) + '</label>';
+const wrow = (title, subtitle, controls = "") =>
+  '<div class="item"><div class="grow"><strong>' + E(title) + '</strong><small>' + E(subtitle) +
+  '</small></div><div class="actions">' + controls + '</div></div>';
+
+function blobDownload(filename, content, mime) {
+  const raw = atob(content);
+  const pieces = [];
+  for (let i = 0; i < raw.length; i += 8192) {
+    pieces.push(Uint8Array.from(raw.slice(i, i + 8192), s => s.charCodeAt(0)));
+  }
+  const url = URL.createObjectURL(new Blob(pieces, {type: mime}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function workspaceSettings() {
+  return '<section class="card stack space"><h2>개인 업무 연결</h2>' +
+    Object.entries(workspaceFeatures).map(([k, title]) =>
+      wrow(title, data.google?.[k]?.email || "연결 필요", wbtn("connect", data.google?.[k] ? "다시 연결" : "연결", k) +
+        (data.google?.[k] ? wbtn("disconnect", "연결 해제", k) : ""))).join("") +
+    '<div class="actions">' + wbtn("calendar-settings", "일정·마감 캘린더 설정") +
+    wbtn("digest", "Gmail 일일 요약 설정") + '</div></section>';
+}
+
+function workspaceConnect(feature) {
+  const same = Object.values(data.google || {})[0]?.project || "";
+  dialog(workspaceFeatures[feature] + " 연결", '<form id="ws-google" class="stack">' +
+    '<p>본인 Google Cloud 프로젝트에서 기능에 맞는 API를 사용 설정하고 데스크톱 앱 OAuth 클라이언트를 만드세요. 같은 Google 계정과 앱 정보를 다른 PC에서도 사용하세요.</p>' +
+    '<p><a href="https://support.google.com/cloud/answer/15549945" target="_blank" rel="noreferrer">Google 개인 모드 설정 가이드 ↗</a></p>' +
+    (feature === "drive" ? '<p>Drive 전체 읽기 권한을 사용합니다. 검색 결과에서 고른 문서의 발췌를 확인한 뒤 AI로 보낼 수 있습니다.</p>' : "") +
+    '<input name="feature" type="hidden" value="' + E(feature) + '">' +
+    wfield("데스크톱 앱 클라이언트 ID", "client_id", same, "text", "required") +
+    wfield("클라이언트 보안 비밀", "client_secret", "", "password", 'autocomplete="off"') + wsubmit("Google 권한 연결 시작") + '</form>');
+}
+
+function googleCalendarSection() {
+  const info = data.calendar || {};
+  const connected = data.google?.calendar;
+  const events = (info.events || []).filter(r => r.start.slice(0, 10) >= today()).slice(0, 40);
+  return '<section class="card stack space"><h2>Google 캘린더</h2>' +
+    (info.configured ? '<small class="muted">' + E(info.sync.at ? "최근 동기화 " + info.sync.at : "동기화 대기") + '</small>' : "") +
+    (info.sync?.error ? '<p class="err">' + E(info.sync.error) + '</p>' : "") +
+    '<div class="actions">' + (connected ? wbtn("calendar-settings", "캘린더 선택") : wbtn("connect", "Google 캘린더 연결", "calendar")) +
+    (info.configured ? wbtn("new-meeting", "회의 등록", "", "primary") + wbtn("calendar-sync", "새로고침") + wbtn("digest", "Gmail 일일 요약") : "") + '</div>' +
+    ((info.changes || []).length ? '<details open><summary>등록 대기 또는 실패 ' + info.changes.length + '건</summary><ul>' +
+      info.changes.map(r => '<li>' + E(r.problem || "등록 대기 중") + '</li>').join("") + '</ul></details>' : "") +
+    events.map(r => wrow(r.title, r.start.replace("T", " ") + (r.all_day ? " · 종일" : " ~ " + r.end.replace("T", " ")),
+      r.editable ? wbtn("event-edit", "수정", r.id) + wbtn("event-delete", "삭제", r.id) : "")).join("") +
+    (info.configured && !events.length ? empty("표시할 Google 일정이 없습니다.") : "") + '</section>';
+}
+
+function calendarProposal(items, requestId = crypto.randomUUID()) {
+  dialog("일정과 마감 업무 확인", '<form id="ws-calendar-submit" class="stack"><input type="hidden" name="request_id" value="' + E(requestId) + '">' +
+    items.map(item => '<fieldset class="card stack" data-cal-item><legend>' + (item.kind === "deadline" ? "마감 업무" : "Google 캘린더 회의") + '</legend>' +
+      '<input type="hidden" name="id" value="' + E(item.id || "") + '"><input type="hidden" name="action" value="' + E(item.action || "create") + '">' +
+      '<input type="hidden" name="kind" value="' + E(item.kind || "meeting") + '">' +
+      wfield("제목", "title", item.title, "text", 'maxlength="240" required') +
+      (item.action === "delete" ? "" : '<div class="pair">' +
+        wfield(item.kind === "deadline" ? "마감 · 한국시간" : "시작 · 한국시간", "start", item.start, "text", 'placeholder="2026-12-21T14:00 또는 2026-12-21" required') +
+        (item.kind !== "deadline" ? wfield("종료 · 종일 일정은 다음 날짜", "end", item.end, "text", 'placeholder="시작 30분 후가 기본값"') : "") + '</div>') +
+      (item.kind === "deadline" && data.calendar?.settings?.deadlines
+        ? wfield("휴대전화 알림에 사용할 제목 · 선택", "mobile_label", "", "text", 'maxlength="160" placeholder="예시. 검토 업무 마감"') : "") +
+      '</fieldset>').join("") +
+    wcheck("날짜·시간과 대상 캘린더를 확인했습니다.") + wsubmit("확인 후 반영") + '</form>');
+}
+
+async function calendarSettings() {
+  if (!data.google?.calendar) return workspaceConnect("calendar");
+  const calendars = await api("calendar.calendars");
+  const defaults = data.calendar.settings || {};
+  const options = calendars.map(r => [r.id, r.title]);
+  const target = defaults.calendar || calendars.find(r => r.primary)?.id || options[0]?.[0];
+  dialog("일정·마감 캘린더 선택", '<form id="ws-calendar-settings" class="stack">' +
+    wselect("회의를 등록할 캘린더", "calendar", options, target) +
+    wselect("휴대전화 업무 마감용 비공개 캘린더", "deadlines", [["", "사용 안 함"], ...options], defaults.deadlines || "") +
+    '<p>마감용 캘린더는 Google 캘린더에서 공유 없이 별도로 만든 뒤 선택하세요.</p>' +
+    wsubmit("캘린더 설정 저장") + '</form>');
+}
+
+function digestDialog() {
+  const prefs = data.calendar?.settings || {};
+  dialog("Gmail 일일 요약 설정", '<div class="stack"><p>본인 Google 계정이 한국시간 오전 8시 15분~8시 45분 전후에 오늘 일정과 마감을 읽어 본인에게 메일을 보냅니다.</p>' +
+    '<ol><li><a href="https://script.google.com/home" target="_blank" rel="noreferrer">Google Apps Script ↗</a>에서 새 프로젝트를 만듭니다.</li>' +
+    '<li><a href="/haru-digest.gs" download>요약 스크립트</a>를 Code.gs에, <a href="/haru-digest-manifest.json" download>권한 설정 파일</a>을 appsscript.json에 붙여 넣습니다. 프로젝트 설정에서 매니페스트 표시를 켤 수 있습니다.</li>' +
+    '<li>같은 프로젝트의 스크립트 속성에 CALENDAR_ID' + (prefs.deadlines ? '와 DEADLINE_ID' : "") + '를 입력합니다.</li>' +
+    '<li>sendHaruTest를 실행해 테스트 메일을 받은 뒤 installHaruDigest를 한 번 실행합니다. 중지하려면 stopHaruDigest를 실행하세요.</li></ol>' +
+    (prefs.calendar ? '<pre class="ad-preview">' + E("CALENDAR_ID=" + prefs.calendar + (prefs.deadlines ? "\nDEADLINE_ID=" + prefs.deadlines : "")) + '</pre>' :
+      wbtn("calendar-settings", "먼저 캘린더 선택")) + '</div>');
+}
+
+async function loadMemos() {
+  memoData = await api("memo.list");
+  if (view === "memos") render();
+}
+function memoPage() {
+  const sync = memoData || {notes: data.memos};
+  return heading("내 메모 관리", wbtn("memo-add", "메모 남기기", "", "primary")) +
+    '<section class="card stack"><div class="actions">' + wbtn("memo-setup", sync.paired ? "복구 키 확인" : "내 PC 간 연결") +
+    (sync.enabled ? wbtn("memo-sync", "지금 동기화") : "") + '</div>' +
+    (sync.enabled ? '<small class="muted">' + E((sync.sync?.at || "첫 동기화 대기") + " · 전송 대기 " + sync.pending + "건") + '</small>' : "") +
+    (sync.sync?.error ? '<p class="err">' + E(sync.sync.error) + '</p>' : "") +
+    sync.notes.map(m => wrow(m.body, m.at, m.conflicts?.length
+      ? wbtn("memo-conflict", "수정본 비교", m.message_id)
+      : wbtn("memo-edit", "수정", m.message_id) + wbtn("memo-delete", "삭제", m.message_id))).join("") +
+    (!sync.notes.length ? empty("채팅에서 저장한 메모와 직접 남긴 메모가 여기에 표시됩니다.") : "") + '</section>';
+}
+function memoEditor(m = {}) {
+  dialog(m.message_id === undefined ? "메모 남기기" : "메모 수정", '<form id="ws-memo-edit" class="stack">' +
+    (m.message_id !== undefined ? '<input type="hidden" name="id" value="' + E(m.message_id) + '">' : "") +
+    wtext("메모", "body", m.body, 1000, true) + wsubmit("저장") + '</form>');
+}
+
+function drivePage() {
+  return heading("Google Drive", '<div class="actions">' + wbtn("drive-local", "로컬 파일로 작성") +
+    (latestDriveDraft ? wbtn("drive-last", "최근 초안 보기") : "") + '</div>') +
+    '<form id="ws-drive-search" class="stack card">' +
+    wfield("문서 이름 또는 본문 검색어", "query", driveQuery, "search", 'required maxlength="140"') +
+    wtext("만들 문서의 조건 · 선택", "brief", driveBrief, 3000) +
+    (data.google.drive ? wsubmit("Drive 전체에서 검색") : wbtn("connect", "Google Drive 연결", "drive")) + '</form>' +
+    (driveResult ? '<section class="card stack space"><h2>참고 파일 선택</h2>' +
+      (driveResult.incomplete ? '<p>일부 드라이브의 결과가 생략됐습니다. 파일명이나 키워드를 좁혀 다시 검색할 수 있습니다.</p>' : "") +
+      driveResult.files.map(r => wrow(r.name, r.location + " · " + (r.modifiedTime || "").slice(0, 10),
+        wbtn("drive-read", "참고 파일로 열기", r.id))).join("") +
+      (driveResult.files.length ? "" : empty("일치하는 문서가 없습니다.")) + '</section>' : "");
+}
+function driveExcerpt(row) {
+  dialog("Codex에 보낼 발췌 확인", '<form id="ws-drive-draft" class="stack"><p>' + E(row.title) + (row.truncated ? " · 발췌 일부 표시" : "") +
+    '</p><input type="hidden" name="token" value="' + E(row.token) + '">' +
+    wtext("참고 발췌 · 고객사명과 개인정보를 확인하세요", "excerpt", row.excerpt, 10000, true) +
+    wtext("새 문서 작성 요청", "brief", driveBrief, 3000, true) +
+    wcheck("이용 권한과 위 입력의 비식별 상태를 확인했으며, Codex에 전송합니다.") +
+    wsubmit("새 문서 초안 만들기") + '</form>');
+}
+
+function showDriveDraft(row) {
+  latestDriveDraft = row;
+  dialog("새 DOCX 초안", '<div class="stack"><h3>' + E(row.filename) + '</h3><pre class="ad-preview">' + E(row.preview) + '</pre>' +
+    '<div class="actions">' + wbtn("drive-download", "DOCX 다운로드", row.token, "primary") +
+    wbtn("drive-upload", "Drive에 새 파일 저장", row.token) + '</div></div>');
+}
+
+const archiveStatuses = [["", "전체 상태"], ["approved", "승인본"], ["collecting", "접수"],
+  ["reviewed", "승인 대기"], ["edited", "재검수 필요"], ["blocked", "보류"], ["reference", "기존 참고 자문"]];
+function archiveStatus(key) {
+  return archiveStatuses.find(row => row[0] === key)?.[1] || advisoryStatuses[key] || key;
+}
+async function loadArchive(filters = archiveFilters) {
+  archiveFilters = filters;
+  archiveData = await api("archive.find", filters);
+  if (view === "archive") render();
+}
+function archivePage() {
+  const v = archiveData || {records: [], fields: [], views: [], clients: []};
+  const f = archiveFilters;
+  return heading("자문 보관함", '<div class="actions">' + wbtn("archive-fields", "내 분류 설정") +
+    wbtn("archive-transfer", "암호화 이동") + '</div>') +
+    '<form id="ws-archive-find" class="stack card">' +
+    wfield("질의·답변·쟁점 검색", "query", f.query, "search") +
+    '<div class="pair">' + wselect("자문처", "client", [["", "전체 자문처"], ...v.clients.map(c => [c, c])], f.client || "") +
+    wselect("상태", "status", archiveStatuses, f.status || "") + '</div><div class="pair">' +
+    wselect("기간 기준", "date_kind", [["inquiry", "문의일"], ["event", "발생일"], ["answer", "답변일"]], f.date_kind || "inquiry") +
+    wfield("시작일", "since", f.since, "date") + wfield("종료일", "until", f.until, "date") + '</div><div class="pair">' +
+    wselect("내 분류 필드", "field", [["", "전체"], ...v.fields.map(r => [r.id, r.name])], f.field || "") +
+    wfield("분류 값", "value", f.value) + '</div><div class="actions">' +
+    wsubmit("검색") + wbtn("archive-save-view", "이 검색을 보기로 저장") + '</div></form>' +
+    (v.views.length ? '<div class="actions space">' + v.views.map(r => wbtn("archive-view", E(r.name), r.id)).join("") + '</div>' : "") +
+    '<div class="sectionhead"><h2>자문 기록</h2><span class="stat">' + (v.total || 0) + '</span></div>' +
+    v.records.map(r => wrow(r.question.slice(0, 150), [r.client, r.inquiry_on, r.answered_on, archiveStatus(r.status),
+      r.matched.join(", ")].filter(Boolean).join(" · "), wbtn("archive-read", "열기", r.id))).join("") +
+    (!v.records.length ? empty("해당 조건에 맞는 자문이 없습니다.") : "");
+}
+function relationGraph(row) {
+  const relations = row.related.slice(0, 8);
+  if (!relations.length) return empty("분류를 저장하거나 관련 자문을 연결하면 이곳에 표시됩니다.");
+  const cx = 300, cy = 140;
+  const nodes = relations.map((r, i) => {
+    const angle = i * 2 * Math.PI / relations.length - Math.PI / 2;
+    return {r, x: cx + Math.cos(angle) * 217, y: cy + Math.sin(angle) * 95};
+  });
+  return '<svg class="relation-graph" viewBox="0 0 600 280" role="img" aria-label="연결된 자문 관계도">' +
+    nodes.map(n => '<line x1="' + cx + '" y1="' + cy + '" x2="' + n.x + '" y2="' + n.y + '"/>').join("") +
+    '<circle class="relation-center" cx="300" cy="140" r="24"/><text x="300" y="145" text-anchor="middle">현재</text>' +
+    nodes.map((n, i) => '<circle cx="' + n.x + '" cy="' + n.y + '" r="14"/><text x="' + n.x + '" y="' + (n.y + 5) +
+      '" text-anchor="middle">' + (i + 1) + '</text>').join("") + '</svg>' +
+    relations.map((r, i) => wrow((i + 1) + ". " + r.question, r.edges.join(" · "), wbtn("archive-read", "연결 열기", r.id))).join("");
+}
+function archiveDetail(row) {
+  archiveRecord = row;
+  dialog("자문 보관함", '<div class="stack"><h3>' + E(row.question) + '</h3><p>' +
+    E([row.client, archiveStatus(row.status), row.inquiry_on && "문의 " + row.inquiry_on,
+      row.event_date && "사안 " + row.event_date, row.answered_on && "답변 " + row.answered_on].filter(Boolean).join(" · ")) +
+    '</p><div class="actions">' + wbtn("archive-profile", "자문처·날짜·분류 수정", row.id) +
+    wbtn("archive-note", "후속 질의·답변 추가", row.id) +
+    (row.kind === "case" ? wbtn("archive-case", "노무자문에서 열기", row.id) : "") + '</div>' +
+    (row.answer ? '<p class="note">' + E(row.answer) + '</p>' : "") +
+    (row.properties ? '<p>' + E(row.fields.filter(f => row.properties[f.id]?.length).map(f =>
+      f.name + " " + row.properties[f.id]).join(" · ")) + '</p>' : "") +
+    '<details><summary>질의와 답변 버전 ' + row.history.length + '건</summary>' +
+    row.history.map(r => '<details class="card space"><summary>' + E("v" + r.revision + " · " + archiveStatus(r.status) + " · " + r.at) +
+      '</summary><p class="note">' + E(r.question) + '</p><p class="note">' + E(r.answer) + '</p></details>').join("") + '</details>' +
+    (row.notes.length ? '<details><summary>후속 질의·답변 ' + row.notes.length + '건</summary>' +
+      row.notes.map(n => '<p class="note">' + E(n.at + "\n" + n.question + "\n" + n.answer) + '</p>').join("") + '</details>' : "") +
+    '<details open><summary>연결된 자문</summary>' + relationGraph(row) + '</details></div>');
+}
+function archiveProfile(row, available) {
+  dialog("자문 분류 수정", '<form id="ws-archive-profile" class="stack"><input type="hidden" name="id" value="' + E(row.id) + '">' +
+    wfield("자문처", "client", row.client, "text", 'maxlength="100"') +
+    '<div class="pair">' + wfield("문의일", "inquiry_on", row.inquiry_on, "date") +
+    wfield("사안 발생일", "event_date", row.event_date, "date") + wfield("답변일", "answered_on", row.answered_on, "date") + '</div>' +
+    wfield("쟁점 · 쉼표로 구분", "issues", row.issues.join(", ")) +
+    row.fields.map(f => f.type === "select" ? wselect(f.name, "property_" + f.id,
+      [["", "선택"], ...Array.from(new Set([...f.options, row.properties[f.id]].filter(Boolean))).map(v => [v, v])], row.properties[f.id] || "")
+      : wfield(f.name + (f.type === "tags" ? " · 쉼표로 구분" : ""), "property_" + f.id,
+        Array.isArray(row.properties[f.id]) ? row.properties[f.id].join(", ") : row.properties[f.id], f.type === "date" ? "date" : "text")).join("") +
+    '<label>연결할 자문<select name="links" multiple size="6">' +
+    available.filter(r => r.id !== row.id).map(r => '<option value="' + E(r.id) + '" ' +
+      (row.links.includes(r.id) ? "selected" : "") + '>' + E(r.question.slice(0, 110)) + '</option>').join("") +
+    '</select></label>' + wsubmit("분류 저장") + '</form>');
+}
+function archiveFieldEditor(field = null) {
+  editingField = field;
+  dialog("내 분류 필드", '<form id="ws-archive-field" class="stack">' +
+    wfield("분류 이름", "name", field?.name, "text", "required maxlength=50") +
+    (field ? '<input type="hidden" name="type" value="' + E(field.type) + '">' :
+      wselect("유형", "type", [["text", "텍스트"], ["date", "날짜"], ["select", "하나 선택"], ["tags", "태그"]], "text")) +
+    wfield("선택 유형의 값 · 쉼표로 구분", "options", field?.options?.join(", ")) + wsubmit("분류 필드 저장") + '</form>');
+}
+
+async function workspaceAction(action, id) {
+  switch (action) {
+    case "connect": return workspaceConnect(id);
+    case "disconnect":
+      return dialog("연결 해제 확인", '<p>' + E(workspaceFeatures[id]) +
+        '을 이 PC에서 해제합니다. Google의 기존 일정과 파일은 계정에 보관됩니다.</p>' +
+        wbtn("disconnect-confirm", "연결 해제", id, "danger"));
+    case "disconnect-confirm":
+      await api("google.disconnect", {feature: id});
+      if (id === "drive") driveResult = null;
+      closeDialog();
+      return refresh();
+    case "oauth-check": {
+      const result = await api("google.progress", {flow:id});
+      if (result.status === "connected") {
+        closeDialog();
+        await refresh();
+        toast("Google 권한 연결을 완료했습니다.");
+      } else if (["failed", "expired"].includes(result.status)) {
+        throw Error(result.message || "연결 요청을 다시 시작해 주세요.");
+      } else toast("Google 계정에서 동의를 마친 뒤 다시 확인해 주세요.");
+      return;
+    }
+    case "calendar-settings": return calendarSettings();
+    case "calendar-sync":
+      await api("calendar.sync");
+      await refresh();
+      return toast("Google 캘린더 상태를 갱신했습니다.");
+    case "new-meeting": return calendarProposal([{kind:"meeting"}]);
+    case "event-edit":
+    case "event-delete": {
+      const row = data.calendar.events.find(r => r.id === id);
+      if (!row?.editable) throw Error("수정할 일정을 다시 선택해 주세요.");
+      return calendarProposal([{...row, kind:"meeting", action:action === "event-edit" ? "update" : "delete"}]);
+    }
+    case "digest": return digestDialog();
+    case "memo-add": return memoEditor();
+    case "memo-edit": return memoEditor(memoData.notes.find(r => String(r.message_id) === id));
+    case "memo-delete":
+      return dialog("메모 삭제", '<p>삭제한 메모는 연결한 내 PC에도 반영됩니다.</p>' +
+        wbtn("memo-delete-confirm", "삭제", id, "danger"));
+    case "memo-delete-confirm":
+      await api("memo.delete", {id});
+      closeDialog();
+      return loadMemos();
+    case "memo-conflict": {
+      const memo = memoData.notes.find(r => String(r.message_id) === id);
+      return dialog("동시에 변경한 메모", '<form id="ws-memo-conflict" class="stack"><input name="id" type="hidden" value="' + E(id) +
+        '"><p>다른 PC에서 만든 수정본을 확인하고, 사용할 내용을 저장하거나 삭제하세요.</p>' +
+        memo.conflicts.map(r => '<p class="note">' + E(r.at + "\n" + (r.body ?? "삭제 요청")) + '</p>').join("") +
+        wtext("사용할 메모", "body", memo.body, 1000) +
+        '<label class="inline"><input name="remove" type="checkbox">모든 PC에서 이 메모 삭제</label>' +
+        wsubmit("충돌 해결 적용") + '</form>');
+    }
+    case "memo-setup":
+      if (!data.google.memo) return workspaceConnect("memo");
+      return dialog("개인 메모 동기화", '<form id="ws-memo-setup" class="stack"><p>첫 PC에서는 복구 키를 만들고, 다른 PC에서는 같은 Google 계정으로 연결한 뒤 기존 키를 입력하세요.</p>' +
+        wfield("기존 복구 키 · 다른 PC에서 연결할 때만", "key", "", "password", 'autocomplete="off"') +
+        wcheck("이 PC의 개인 메모를 내 Google 계정에 암호화해 동기화하는 데 동의합니다.", "confirm") +
+        wsubmit(memoData?.paired ? "복구 키 보기" : "내 PC 연결") + '</form>');
+    case "memo-sync":
+      await api("memo.sync");
+      await loadMemos();
+      return toast("동기화 상태를 갱신했습니다.");
+    case "drive-local":
+      return dialog("로컬 참고 파일", '<form id="ws-drive-local" class="stack"><label>DOCX·TXT·Markdown<input type="file" name="file" required accept=".docx,.txt,.md,.markdown"></label>' +
+        wsubmit("열기") + '</form>');
+    case "drive-read": return driveExcerpt(await api("drive.read", {id}));
+    case "drive-last": return showDriveDraft(latestDriveDraft);
+    case "drive-download": {
+      const file = await api("drive.save", {token:id});
+      return blobDownload(file.filename, file.content, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+    }
+    case "drive-upload":
+      if (!data.google.drive_write) return workspaceConnect("drive_write");
+      return dialog("새 파일을 Drive에 저장", '<p>연결한 계정의 ‘하루 비서 생성 파일’ 폴더에 새 DOCX를 저장합니다.</p>' +
+        wbtn("drive-upload-confirm", "새 파일 저장", id, "primary"));
+    case "drive-upload-confirm": {
+      const file = await api("drive.save", {token:id, upload:true});
+      return dialog("Drive 저장 완료", '<a href="https://drive.google.com/open?id=' +
+        encodeURIComponent(file.id) + '" target="_blank" rel="noreferrer">생성한 파일 열기 ↗</a>');
+    }
+    case "archive-read": return archiveDetail(await api("archive.get", {id}));
+    case "archive-profile": return archiveProfile(archiveRecord, (await api("archive.find")).records);
+    case "archive-note":
+      return dialog("후속 질의와 답변", '<form id="ws-archive-note" class="stack"><input type="hidden" name="id" value="' + E(id) + '">' +
+        wtext("후속 질의", "question", "", 8000, true) + wtext("답변", "answer", "", 8000, true) +
+        wtext("가릴 이름 · 한 줄에 하나", "redact_terms") + wsubmit("후속 기록 남기기") + '</form>');
+    case "archive-case":
+      closeDialog();
+      if (view !== "advisory") navigate("advisory");
+      return adviceAction("open", id);
+    case "archive-view":
+      return loadArchive(archiveData.views.find(v => v.id === id).filters);
+    case "archive-save-view":
+      return dialog("검색 조건 저장", '<form id="ws-archive-view" class="stack">' +
+        wfield("보기 이름", "name", "", "text", "required maxlength=50") + wsubmit("현재 검색을 저장") + '</form>');
+    case "archive-fields":
+      return dialog("내 분류 필드", '<div class="stack">' + wbtn("archive-new-field", "분류 추가", "", "primary") +
+        archiveData.fields.map(f => wrow(f.name, {text:"텍스트", date:"날짜", select:"하나 선택", tags:"태그"}[f.type],
+          wbtn("archive-edit-field", "수정", f.id))).join("") + '</div>');
+    case "archive-new-field": return archiveFieldEditor();
+    case "archive-edit-field": return archiveFieldEditor(archiveData.fields.find(f => f.id === id));
+    case "archive-transfer":
+      return dialog("암호화 자문 이동", '<div class="stack"><form id="ws-archive-export" class="stack"><h3>이 PC에서 내보내기</h3>' +
+        wfield("새 이동 파일 암호", "password", "", "password", 'required minlength="12" autocomplete="new-password"') +
+        wsubmit("암호화 파일 다운로드") + '</form><form id="ws-archive-import" class="stack"><h3>다른 PC에서 가져오기</h3>' +
+        '<label>이동 파일<input name="file" type="file" required accept=".haruarchive"></label>' +
+        wfield("이동 파일 암호", "password", "", "password", 'required minlength="12" autocomplete="off"') +
+        wcheck("같은 ID가 있는 기록은 보존하며 새 기록을 가져옵니다.") + wsubmit("자문 가져오기") + '</form></div>');
+  }
+}
+
+async function workspaceSubmit(form, d) {
+  switch (form.id) {
+    case "ws-google": {
+      const flow = await api("google.start", d);
+      dialog("Google 연결 확인", '<div class="stack"><p>Google 계정에서 권한 승인을 마친 뒤 연결을 확인하세요.</p>' +
+        '<div class="actions"><a class="button primary" target="_blank" rel="noopener noreferrer" href="' +
+        E(flow.url) + '">Google 권한 승인 열기 ↗</a>' + wbtn("oauth-check", "연결 확인", flow.flow) + '</div></div>');
+      return;
+    }
+    case "ws-calendar-settings":
+      await api("calendar.configure", d);
+      await refresh();
+      closeDialog();
+      return toast("캘린더 설정을 저장했습니다.");
+    case "ws-calendar-submit": {
+      const items = [...form.querySelectorAll("[data-cal-item]")].map(group =>
+        Object.fromEntries([...group.querySelectorAll("input")].map(input => [input.name, input.value])));
+      const result = await api("calendar.submit", {items, request_id:d.request_id, confirmed:form.confirmed.checked});
+      closeDialog();
+      lastAction = null;
+      if (result.queued) toast("확인한 요청을 등록 대기열에 저장했습니다.");
+      else toast("마감 업무를 로컬에 저장했습니다.");
+      await refresh();
+      return;
+    }
+    case "ws-memo-edit":
+    case "ws-memo-conflict": {
+      const row = memoData?.notes.find(m => String(m.message_id) === d.id);
+      const heads = row?.conflicts?.map(r => r.id) || [];
+      await api(d.remove ? "memo.delete" : "memo.update", {...d, heads, expected_heads:row?.heads});
+      closeDialog();
+      return loadMemos();
+    }
+    case "ws-memo-setup": {
+      const result = await api("memo.setup", {key:d.key, confirm:form.confirm.checked});
+      await loadMemos();
+      dialog("메모 복구 키", '<div class="stack"><p>다른 PC를 연결할 때 같은 복구 키를 사용하세요. 키는 안전한 곳에 따로 보관하세요.</p>' +
+        '<pre class="ad-preview" tabindex="0">' + E(result.key) + '</pre>' + wbtn("memo-sync", "지금 동기화") + '</div>');
+      return;
+    }
+    case "ws-drive-search":
+      driveQuery = d.query;
+      driveBrief = d.brief;
+      driveResult = await api("drive.search", {query:driveQuery});
+      render();
+      return;
+    case "ws-drive-local": {
+      const file = form.elements.file.files[0];
+      if (!file) throw Error("참고 파일을 선택해 주세요.");
+      return driveExcerpt(await api("drive.local", {name:file.name, content:await advisoryFileContent(file)}));
+    }
+    case "ws-drive-draft": {
+      const row = await api("drive.draft", {...d, confirmed:form.confirmed.checked});
+      return showDriveDraft(row);
+    }
+    case "ws-archive-find": return loadArchive(d);
+    case "ws-archive-profile": {
+      const properties = Object.fromEntries(Object.entries(d).filter(([k]) => k.startsWith("property_")).map(([k,v]) => [k.slice(9),v]));
+      const row = await api("archive.profile", {...d, properties, links:[...form.elements.links.selectedOptions].map(o => o.value)});
+      await loadArchive();
+      return archiveDetail(row);
+    }
+    case "ws-archive-note":
+      return archiveDetail(await api("archive.note", d));
+    case "ws-archive-field":
+      await api("archive.define", {...d, id:editingField?.id, kind:"fields"});
+      await loadArchive();
+      return workspaceAction("archive-fields");
+    case "ws-archive-view":
+      await api("archive.define", {...d, kind:"views", filters:archiveFilters});
+      closeDialog();
+      return loadArchive();
+    case "ws-archive-export": {
+      const result = await api("archive.export", d);
+      return blobDownload(result.filename, result.content, "application/octet-stream");
+    }
+    case "ws-archive-import": {
+      const file = form.elements.file.files[0];
+      if (!file || file.size > 32000000) throw Error("32 MB 이하인 자문 이동 파일을 선택해 주세요.");
+      let token;
+      for (let offset = 0; offset < file.size; offset += 950000) {
+        const chunk = await advisoryFileContent(file.slice(offset, offset + 950000));
+        token = (await api("archive.chunk", {token, offset, content:chunk})).token;
+      }
+      const result = await api("archive.import", {token, password:d.password, confirmed:form.confirmed.checked});
+      closeDialog();
+      await loadArchive();
+      return toast("자문 " + result.cases + "건 · 기존 참고 " + result.examples + "건을 가져왔습니다.");
+    }
+  }
+}

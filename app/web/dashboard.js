@@ -122,6 +122,7 @@ function dashboardHome() {
   const reasons = new Map(order.map(r => [r.id, r.reason]));
   const ranked = [...order.map(r => eligible.get(r.id)), ...rows.filter(t => !reasons.has(t.id))];
   const upcoming = open.filter(t => !eligible.has(t.id));
+  const meetings = (data.calendar?.events || []).filter(r => r.start.slice(0, 10) === day);
   const status = order.length ? "AI 추천순" : "마감순으로 표시 중";
   const summary = !rows.length ? "오늘 챙길 업무가 없습니다." : order.length ? brief.summary :
     dash.analyzing ? "등록된 업무를 바탕으로 오늘의 순서를 정리하고 있습니다." :
@@ -132,6 +133,9 @@ function dashboardHome() {
     <section class="focus daily"><div><h2>하루 브리핑</h2><p>${E(summary)}</p></div><img src="/haru.png" alt="" width="104" height="104"></section>
     <section class="agenda"><div class="sectionhead"><h2>오늘의 업무</h2>${rows.length ? `<span class="muted small">${status} · ${rows.length}건</span>` : ""}</div>
     ${taskList(ranked, reasons)}
+    ${meetings.length ? '<section class="card stack space"><h3>오늘 Google 일정</h3>' +
+      meetings.map(r => wrow(r.title, r.all_day ? "종일" : r.start.slice(11) + " ~ " + r.end.slice(11))).join("") +
+      '</section>' : ""}
     ${upcoming.length ? `<details class="upcoming" data-detail="upcoming" ${expandedFeeds.has("upcoming") ? "open" : ""}><summary>다음 일정 · ${upcoming.length}건</summary>${taskList(upcoming)}</details>` : ""}</section>`}
     <div class="sectionhead"><h2>노동관계법령 소식</h2>${btn("news.refresh", "지금 새로고침")}</div>
     <div class="splitgrid">${feedSection(dash.news || [], "official", "공식 발표")}${feedSection(dash.news || [], "press", "언론 보도")}</div>`;

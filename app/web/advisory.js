@@ -180,7 +180,7 @@ function advicePage() {
     <div class="item"><div class="grow"><strong>엘박스</strong><small>전용 창에서 검색한 사건번호로 공개 공식 원문을 찾아 근거로 등록할 수 있습니다.</small></div>${adbtn("browser", "엘박스에서 검색", "secondary", "lbox")}</div>
     <p id="research-status" class="muted small" role="status"></p>
     <details><summary>엘박스 직접 열기</summary>${adlink("엘박스 ↗", officialLinks[3][2])}</details>
-    <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div><div class="actions">${adbtn("example", "기존 자문 추가")}${adbtn("library", "일괄 등록")}${adbtn("guidance", "작성 기준 관리")}</div></div>
+    <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div><div class="actions">${btn("nav", "자문 보관함", "secondary", "archive")}${adbtn("example", "기존 자문 추가")}${adbtn("library", "일괄 등록")}${adbtn("guidance", "작성 기준 관리")}</div></div>
     </section>
     <section class="card stack"><h2>자문 기록</h2>${
       adviceIndex.cases.length
@@ -256,7 +256,7 @@ function adviceEvidence() {
       ${adbtn("preset", "반대 근거 검색어", "secondary", "1")}${adbtn("copy-term", "검색어 복사")}${adbtn("case-number", "사건번호로 전환")}</div>
       ${adcheck("exact_ref", "판례의 사건번호로 조회")}
       ${adcheck("public_query", "고객 식별정보를 지운 검색어입니다.", true)}
-      <div class="actions">${adsubmit("공식 API 조회")}${adbtn("lbox-search", "검색어 복사하고 엘박스 열기")}${adviceIndex.law_configured ? "" : adbtn("settings", "법제처 연결 설정")}</div>
+      <div class="actions">${adsubmit("공식 API 조회")}${adbtn("lbox-search", "검색어 복사하고 엘박스 열기")}${adbtn("lbox-bridge", "엘박스 사건번호로 근거 등록")}${adviceIndex.law_configured ? "" : adbtn("settings", "법제처 연결 설정")}</div>
     </form>
     ${researchLinks()}
     <p id="ad-read-status" class="muted small" role="status"></p>
@@ -347,6 +347,8 @@ function caseForm(c = {}) {
     ${adarea("질의", "question", 4500, c.question, true)}
     ${adarea("확인된 사실", "facts", 4500, c.facts, !workflow)}
     ${adarea("추가로 확인할 사실", "gaps", 4500, c.gaps)}
+    <div class="pair">${adfield("자문처 · 이 PC의 보관함 분류", "client", 100, c.client)}
+    ${adfield("문의일", "inquiry_on", 10, c.inquiry_on, false, "date")}</div>
     ${adarea("저장 전에 가릴 고객사·개인 이름 · 한 줄에 하나", "redact_terms", 1000, "", false, 2)}
     ${c.id ? "<p>질의 수정 내용을 저장하면 초안과 검수는 다시 진행합니다.</p>" : ""}
     ${adsubmit("질의 저장")}</form>`,
@@ -384,6 +386,13 @@ function sourceForm(row, { manual = !row, message = "" } = {}) {
 
 async function adviceAction(action, id) {
   const form = $("#advisor-search");
+  if (action === "lbox-bridge")
+    return dialog("엘박스에서 찾은 판례 등록", `<form id="advisor-lbox_case" class="stack">
+      <p>전용 창의 엘박스에서 찾은 사건번호를 붙여넣으세요. 일치하는 공식 판례를 찾습니다.</p>
+      ${adfield("사건번호", "number", 30, "", true)}
+      <div class="actions">${adbtn("browser", "엘박스 열기", "secondary", "lbox")}${adsubmit("공식 판례 조회")}</div>
+      <p id="ad-modal-research-status" class="muted small" role="status"></p>
+    </form>`);
   if (action === "reload") return loadAdvice();
   if (action === "back") {
     clearAdviceSearch();
@@ -637,6 +646,22 @@ async function exportAdvice(format) {
 }
 
 async function submitAdvice(form, data) {
+  if (form.id === "advisor-lbox_case") {
+    const result = await api("advisory.lbox_case", {id:adviceCase.id, revision:adviceCase.revision, number:data.number});
+    adviceCase = result.case;
+    closeDialog();
+    if (!result.rows.length) {
+      render();
+      sourceForm({document_type:"판례", reference_number:result.number}, {manual:true,
+        message:result.error || "이 사건번호와 일치하는 공식 판례가 없습니다. 대법원에서 확인 후 등록할 수 있습니다."});
+      return openResearchBrowser("court");
+    }
+    adviceRows = result.rows;
+    adviceSearchError = "";
+    render();
+    toast("공식 판례를 찾았습니다. 본문을 열어 발췌를 등록하세요.");
+    return;
+  }
   const operation = form.id.slice("advisor-".length);
   const c = adviceCase;
   for (const name of [

@@ -17,7 +17,12 @@ from urllib.parse import urlparse, parse_qs
 import ai
 from dashboard import Dashboard
 from advisory import Advisory, CATEGORIES, TERMS
+from advisory_archive import AdvisoryArchive
 from connections import Connections, protect
+from google_workspace import Google
+from personal_calendar import PersonalCalendar, proposal, seoul_now
+from personal_drive import PersonalDrive
+from personal_memos import PersonalMemos
 import inventory
 from legal_sources import RESEARCH_SITES, official_link
 import search_files
@@ -40,7 +45,8 @@ def backup_contents(db):
     counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] if table in names else 0
               for table in ("tasks", "messages", "memos", "inbox", "tools")}
     unreadable = {}
-    for table in ("advisory_cases", "advisory_examples", "advisory_guidance"):
+    for table in ("advisory_cases", "advisory_examples", "advisory_guidance",
+                  "advisory_profiles", "advisory_archive_config"):
         skipped = []
         counts[table] = 0
         if table in names:
@@ -62,8 +68,14 @@ class App:
     def __init__(self, folder):
         self.store = Store(folder)
         self.conn = Connections(self.store)
+        self.google = Google(self.conn.vault)
+        self.calendar = PersonalCalendar(self.store, self.google)
+        self.memos = PersonalMemos(self.store, self.conn.vault, self.google)
+        self.drive = PersonalDrive(self.store, self.google)
         self.dashboard = Dashboard(self.store)
         self.advisory = Advisory(self.store, self.conn.vault)
+        self.archive = AdvisoryArchive(self.advisory)
+        self.advisory.archive = self.archive
         self.pending = {}
         self.petter = queue.Queue()
         self.research_requests = {}
@@ -91,6 +103,9 @@ class App:
             "tasks": tasks,
             "dashboard": self.dashboard.view(tasks),
             "memos": self.store.listing("memos"),
+            "google": self.google.status(),
+            "calendar": self.calendar.view(),
+            "mobile_labels": self.calendar.mobile_labels(),
             "inbox": self.store.listing("inbox"),
             "tools": self.store.listing("tools"),
             "messages": messages,
@@ -148,6 +163,7 @@ class App:
         next_check = time.monotonic() + 45
         next_sync = time.monotonic() + 90
         next_tools = time.monotonic() + 15
+        next_personal = time.monotonic() + 20
         while True:
             time.sleep(15)
             try:
@@ -179,6 +195,20 @@ class App:
                     threading.Thread(
                         target=self.run_scheduled_tool, daemon=True
                     ).start()
+                if time.monotonic() >= next_personal:
+                    next_personal = time.monotonic() + 60
+                    if (self.ready_update or {}).get("state") == "applying":
+                        continue
+                    with self.lock:
+                        self.busy += 1
+                    try:
+                        if self.calendar.prefs().get("calendar") and "calendar" in self.google.status():
+                            self.calendar.sync()
+                        if self.conn.vault.read().get("memo_sync") and "memo" in self.google.status():
+                            self.memos.sync()
+                    finally:
+                        with self.lock:
+                            self.busy -= 1
             except Exception:
                 continue
 
@@ -291,12 +321,20 @@ class App:
                 for t in self.store.tasks()
                 if t["status"] != "done"
             ][:35]
+            meetings = {r["id"]: {k: r[k] for k in ("id", "title", "start", "end", "all_day")}
+                        for r in self.calendar.view()["events"] if r["editable"]}
             prompt = (
-                "한국어로 답한다. 현재 로컬 시간 "
-                + now()
+                "한국어로 답한다. 현재 한국 시간 "
+                + seoul_now().isoformat(timespec="minutes")
                 + ". 일정 생성·수정·삭제를 요청받으면 "
                 "실행했다고 말하지 말고 JSON 한 개 {answer,action,title,id,due}를 반환한다. "
                 "action은 create/update/delete, id는 기존 일정 ID, due는 ISO 로컬 날짜시간이다. "
+                '새 회의나 마감이 명확하면 {answer,action:"calendar",items:[{action:"create",kind:"meeting" 또는 "deadline",title,start,end,all_day}]}를 반환한다. '
+                "기존 Google 회의를 바꾸거나 삭제하라는 요청에는 items에 action을 update 또는 delete, kind를 meeting으로 넣는다. "
+                "match에 사용자 메시지에 있는 기존 회의 제목을 그대로 넣고 변경할 필드만 반환한다. 대상이 모호하면 어느 회의인지 묻는다. "
+                "여러 일정은 각각 분리한다. 한국 시간 ISO 절대 날짜를 쓰고 회의에 시간이 모호하면 먼저 확인 질문을 하며, "
+                "종일이라고 명시되었거나 날짜 단위 마감이면 YYYY-MM-DD를 사용한다. 회의 시간이 분명하고 종료 시간이 없으면 30분을 제안한다. "
+                'Google Drive 파일 검색이나 문서 참고 요청은 {answer,action:"drive",query:"Drive에서 찾을 검색어",brief:"문서 작성 요청"}으로 답한다. '
                 'PC 파일 찾기 요청은 {answer,action:"search",query:"찾을 파일의 핵심 단어"} JSON으로 답한다. '
                 "모든 답변은 JSON 객체로 반환한다. 일반 질문도 answer 필드에 답하고 action은 null이다. "
                 "추가 필드 memo는 null 또는 {body,quote}다. 현재 사용자 메시지에 명시된 업무 결정, "
@@ -331,6 +369,39 @@ class App:
                         for k in ("action", "title", "id", "due")
                     }
                     reply = str(parsed.get("answer") or "아래 내용을 확인해 주세요.")
+                elif parsed.get("action") == "calendar" and isinstance(parsed.get("items"), list):
+                    items = parsed["items"]
+                    if not 1 <= len(items) <= 8 or any(not isinstance(row, dict) for row in items):
+                        raise ValueError("일정 제안을 나누어 주세요.")
+                    try:
+                        suggested = []
+                        for row in items:
+                            operation = row.get("action", "create")
+                            if operation in ("update", "delete"):
+                                key = str(row.get("match") or "").strip().casefold()
+                                available = [r for r in meetings.values() if key and key in r["title"].casefold()]
+                                exact = [r for r in available if r["title"].casefold() == key]
+                                matches = exact or available
+                                if len(matches) != 1 or row.get("kind", "meeting") != "meeting":
+                                    raise ValueError("변경할 Google 회의를 확인해 주세요.")
+                                meeting = matches[0]
+                                has_end = bool(row.get("end"))
+                                row = {**meeting, **row, "id": meeting["id"], "kind": "meeting"}
+                                if row.get("start") != meeting["start"] and not has_end:
+                                    row["end"] = ""
+                                    row["all_day"] = len(str(row["start"])) == 10
+                            item = proposal(row)
+                            if operation == "delete":
+                                item["title"] = meetings[item["id"]]["title"]
+                            suggested.append(item)
+                    except ValueError:
+                        reply = "변경할 회의 제목이나 새 일정의 날짜와 시간을 구체적으로 알려주세요."
+                    else:
+                        action = {"action": "calendar", "items": suggested,
+                                  "request_id": token or secrets.token_hex(18)}
+                elif parsed.get("action") == "drive" and parsed.get("query"):
+                    action = {"action": "drive", "query": str(parsed["query"])[:140],
+                              "brief": str(parsed.get("brief") or text)[:3000]}
                 elif parsed.get("action") == "search" and parsed.get("query"):
                     query = str(parsed["query"])[:140]
                     action = {"action": "search", "query": query}
@@ -342,7 +413,7 @@ class App:
                 user_id = c.execute(insert, ("user", text, now())).lastrowid
                 reply_id = c.execute(insert, ("assistant", reply, now())).lastrowid
                 if memo:
-                    c.execute("INSERT INTO memos VALUES(?,?,?)", (user_id, memo, now()))
+                    self.memos.from_chat(c, user_id, memo, now())
                 if token:
                     c.execute("INSERT INTO chat_requests VALUES(?,?,?,?,?)",
                               (token, user_id, reply_id, json.dumps(action), tid or ""))
@@ -410,6 +481,7 @@ class App:
         operations = {
             "advisory.save": workflow.save_case, "advisory.example": workflow.example,
             "advisory.search": workflow.search, "advisory.fetch": workflow.fetch,
+            "advisory.lbox_case": workflow.lbox_case,
             "advisory.counter": workflow.record_counter_search,
             "advisory.attach": workflow.attach, "advisory.remove": workflow.remove,
             "advisory.preview": workflow.preview, "advisory.edit": workflow.edit,
@@ -447,23 +519,41 @@ class App:
         if op == "news.refresh":
             self.dashboard.refresh_news(force=True)
             return {}
+        personal = {
+            "google.start": lambda: self.google.start(d),
+            "google.progress": lambda: self.google.progress(d.get("flow")),
+            "google.disconnect": lambda: self.google.disconnect(d.get("feature")) or {},
+            "calendar.calendars": self.calendar.calendars,
+            "calendar.configure": lambda: self.calendar.configure(d),
+            "calendar.sync": self.calendar.sync,
+            "calendar.submit": lambda: self.calendar.submit(d),
+            "memo.list": self.memos.view,
+            "memo.setup": lambda: self.memos.setup(d),
+            "memo.sync": self.memos.sync,
+            "drive.search": lambda: self.drive.query(d),
+            "drive.read": lambda: self.drive.read(d),
+            "drive.local": lambda: self.drive.local_read(d),
+            "drive.draft": lambda: self.drive.draft(d),
+            "drive.save": lambda: self.drive.save(d),
+            "archive.find": lambda: self.archive.find(d),
+            "archive.get": lambda: self.archive.get(d.get("id")),
+            "archive.profile": lambda: self.archive.save_profile(d),
+            "archive.note": lambda: self.archive.note(d),
+            "archive.define": lambda: self.archive.define(d),
+            "archive.export": lambda: self.archive.export(d),
+            "archive.chunk": lambda: self.archive.import_chunk(d),
+            "archive.import": lambda: self.archive.import_data(d),
+        }
+        if op in personal:
+            return personal[op]()
         if op == "memo.update":
-            body = str(d.get("body", "")).strip()
-            if not 1 <= len(body) <= 1000:
-                raise ValueError("메모는 1~1000자로 입력해 주세요.")
-            with s.db() as c:
-                if not c.execute("UPDATE memos SET body=? WHERE message_id=?", (body, d["id"])).rowcount:
-                    raise ValueError("취소된 메모입니다.")
-            return {}
+            return self.memos.change(d)
         if op == "memo.delete":
-            with s.db() as c:
-                c.execute("DELETE FROM memos WHERE message_id=?", (d["id"],))
-            return {}
+            return self.memos.change(d, delete=True)
         if op == "task.save":
-            return {"id": s.save_task(d)}
+            return self.calendar.task_change(d)
         if op == "task.delete":
-            with s.db() as c:
-                c.execute("DELETE FROM tasks WHERE id=?", (d["id"],))
+            return self.calendar.task_change(d, delete=True)
         elif op == "chat":
             return self.chat(d)
         elif op == "settings":
@@ -645,6 +735,7 @@ class App:
             return {
                 "command": cmd,
                 "alerts": s.alerts(),
+                "daily": self.daily_reminder(settings),
                 "notes": notes,
                 "shortcuts": [
                     t for t in s.listing("tools") if t["enabled"] and t["pet"]
@@ -659,6 +750,8 @@ class App:
                     request["status"] = "opened" if d.get("opened") is True else "failed"
         elif op == "native.ack":
             s.ack_alerts(d.get("alerts", []))
+            if d.get("daily") == seoul_now().date().isoformat():
+                s.set("daily_reminded", d["daily"])
             with s.db() as c:
                 c.executemany(
                     "UPDATE tool_runs SET delivered=1 WHERE rowid=?",
@@ -685,14 +778,43 @@ class App:
                     for table, identifiers in unreadable.items():
                         if identifiers:
                             target.executemany(f"DELETE FROM {table} WHERE id=?", [(i,) for i in identifiers])
+                    tables = {row[0] for row in target.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    if "advisory_history" in tables:
+                        target.execute("DELETE FROM advisory_history WHERE id NOT IN (SELECT id FROM advisory_cases)")
+                    if "personal_memo_revisions" in tables:
+                        unreadable_memos = []
+                        for record in target.execute("SELECT memo,payload FROM personal_memo_revisions"):
+                            try:
+                                protect(record["payload"], True)
+                            except ValueError:
+                                unreadable_memos.append((record["memo"],))
+                        if unreadable_memos:
+                            target.executemany("DELETE FROM personal_memo_revisions WHERE memo=?", unreadable_memos)
+                            target.executemany("DELETE FROM personal_memo_map WHERE id=?", unreadable_memos)
                     target.execute("DELETE FROM settings WHERE k GLOB 'cursor_*' OR k GLOB 'sync_*'")
                 s.load_schema()
                 s.set("search_folder", "")
                 s.set("onboarding_done", True)
                 self.advisory.load_schema()
+                self.calendar.load_schema()
+                self.memos.load_schema()
+                self.archive.load_schema()
         else:
             raise ValueError("지원하지 않는 요청입니다.")
         return {"ok": True}
+
+    def daily_reminder(self, settings):
+        current = seoul_now()
+        day = current.date().isoformat()
+        if (current.hour, current.minute) < (8, 30) or settings.get("daily_reminded") == day:
+            return {}
+        upcoming = (current.date() + timedelta(days=7)).isoformat()
+        tasks = [t for t in self.store.tasks() if t["status"] != "done" and t["due"] and t["due"][:10] <= upcoming]
+        meetings = [r for r in self.calendar.view()["events"] if r["start"][:10] == day]
+        if not tasks and not meetings:
+            return {}
+        return {"day": day, "text": f"오늘 일정 {len(meetings)}건 · 7일 이내 마감과 지연 업무 {len(tasks)}건\n"
+                + "\n".join([t["title"] for t in tasks[:2]] + [r["title"] for r in meetings[:1]])}
 
 
 def run():
@@ -744,12 +866,23 @@ def run():
                 except ValueError as e:
                     msg = str(e)
                 return self.reply(200, msg.encode(), "text/plain; charset=utf-8")
+            if u.path == "/oauth/workspace":
+                qs = parse_qs(u.query)
+                try:
+                    app.google.callback(qs.get("state", [""])[0], qs.get("code", [""])[0])
+                    message = "Google 연결을 완료했습니다. 하루 비서에서 연결을 확인하세요."
+                except ValueError as exc:
+                    message = str(exc)
+                return self.reply(200, message.encode(), "text/plain; charset=utf-8")
             assets = {
                 "/": "index.html",
                 "/app.js": "app.js",
                 "/advisory.js": "advisory.js",
                 "/advisory-library.js": "advisory-library.js",
                 "/dashboard.js": "dashboard.js",
+                "/personal.js": "personal.js",
+                "/haru-digest.gs": "haru-digest.gs",
+                "/haru-digest-manifest.json": "haru-digest-manifest.json",
                 "/haru.png": "haru.png",
                 "/haru-face.png": "haru-face.png",
                 "/app.css": "app.css",
@@ -818,6 +951,7 @@ def run():
 
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
     app.conn.port = server.server_port
+    app.google.port = server.server_port
     ready = Path(args.ready)
     tmp = ready.with_suffix(".tmp")
     tmp.write_text(str(server.server_port))

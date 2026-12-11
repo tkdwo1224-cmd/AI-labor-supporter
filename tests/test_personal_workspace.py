@@ -1,0 +1,210 @@
+"""Regression checks for personal data, confirmed writes, and encrypted moves."""
+
+import base64
+from email import policy
+from email.parser import BytesParser
+from io import BytesIO
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
+
+from connections import ServiceError
+from main import App
+from portable_crypto import seal, unseal
+
+
+class GoogleFixture:
+    def __init__(self):
+        self.events = {}
+        self.files = {}
+        self.counter = 0
+        self.lost_ack = False
+
+    def identity(self, feature):
+        return "test-user", "test-project"
+
+    def status(self):
+        return {f: {"email": "test@example.test"} for f in ("calendar", "memo", "drive", "drive_write")}
+
+    def call(self, feature, url, *, method="GET", params=None, body=None, **d):
+        if feature == "calendar":
+            if url.endswith("/acl"):
+                return {"items": [{"role": "owner"}]}
+            if url.endswith("/calendarList"):
+                return {"items": [{"id": key, "summary": key, "accessRole": "owner"}
+                                  for key in ("primary", "deadlines")]}
+            item = url.rsplit("/", 1)[-1]
+            if url.endswith("/events"):
+                if method == "GET":
+                    return {"items": [r for r in self.events.values() if r["calendar"] in url]}
+                if body["id"] in self.events:
+                    raise ServiceError(409)
+                self.events[body["id"]] = {**body, "etag": "initial", "calendar": url.split("/")[-2]}
+                if self.lost_ack:
+                    self.lost_ack = False
+                    raise ValueError("응답 유실")
+                return self.events[body["id"]]
+            if method == "PATCH":
+                self.events[item].update(body)
+            if method == "DELETE":
+                self.events.pop(item, None)
+                return {}
+            return self.events[item]
+        if feature == "memo":
+            if url.endswith("/generateIds"):
+                self.counter += 1
+                return {"ids": [f"file-{self.counter}"]}
+            if url.endswith("/files"):
+                if method == "GET":
+                    return {"files": [{"id": ident, "appProperties": row[0]["appProperties"]}
+                                      for ident, row in self.files.items()]}
+                msg = BytesParser(policy=policy.default).parsebytes(
+                    b"Content-Type: " + d["content_type"].encode() + b"\r\n\r\n" + body)
+                meta, data = [section.get_payload(decode=True) for section in msg.iter_parts()]
+                meta = json.loads(meta)
+                if "id" not in meta:
+                    self.counter += 1
+                ident = meta.get("id", f"file-{self.counter}")
+                if ident in self.files:
+                    raise ServiceError(409)
+                self.files[ident] = meta, data
+                return {"id": ident}
+            return self.files[url.rsplit("/", 1)[-1]][1]
+        if feature == "drive":
+            if url.endswith("/files"):
+                return {"files": [{"id": "document", "name": "직원 교육.md", "parents": [], "mimeType": "text/markdown"}]}
+            if params.get("alt") == "media":
+                return "# 교육\n내용 예시".encode()
+            return {"id": "document", "name": "직원 교육.md", "mimeType": "text/markdown"}
+        raise AssertionError((feature, url))
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows DPAPI and CNG")
+class PersonalWorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.app = App(self.root / "first")
+        self.google = GoogleFixture()
+        self.app.calendar.google = self.google
+        self.app.memos.google = self.google
+        self.app.drive.google = self.google
+
+    def test_confirmed_calendar_retry_and_private_deadline(self):
+        calendar = self.app.calendar
+        calendar.configure({"calendar": "primary", "deadlines": "deadlines"})
+        request = {"request_id": "unique-request-1", "items": [
+            {"kind": "meeting", "title": "회의", "start": "2030-01-01", "all_day": True},
+            {"kind": "deadline", "title": "고객사 내부 사안", "start": "2030-01-02", "mobile_label": "검토 마감"}]}
+        with self.assertRaises(ValueError):
+            calendar.submit(request)
+        request["confirmed"] = True
+        self.assertTrue(calendar.submit(request)["queued"])
+        calendar.submit(request)
+        self.assertEqual(len(self.app.store.tasks()), 1)
+        self.google.lost_ack = True
+        calendar.sync()
+        with self.app.store.db() as db:
+            db.execute("UPDATE calendar_changes SET retry_at=0")
+        calendar.sync()
+        self.assertEqual(len(self.google.events), 2)
+        self.assertIn({"date": "2030-01-02"}, [e["end"] for e in self.google.events.values()])
+        self.assertEqual({r["summary"] for r in self.google.events.values()}, {"회의", "검토 마감"})
+        task = self.app.store.tasks()[0]
+        calendar.task_change({**task, "status": "done"})
+        calendar.sync()
+        self.assertTrue(any(e["summary"].startswith("[하루비서 완료]") for e in self.google.events.values()))
+        calendar.task_change({**task, "status": "open"})
+        calendar.sync()
+        self.assertEqual(len(self.google.events), 2)
+
+    def test_personal_memo_pair_offline_edit_and_ciphertext(self):
+        first = self.app.memos
+        second = App(self.root / "second").memos
+        second.google = self.google
+        key = first.setup({"confirm": True})["key"]
+        first.change({"body": "개인 원문"})
+        first.sync()
+        second.setup({"confirm": True, "key": key})
+        second.sync()
+        self.assertEqual(second.view()["notes"][0]["body"], "개인 원문")
+        for app, body in ((first, "첫째 수정"), (second, "둘째 수정")):
+            row = app.view()["notes"][0]
+            app.change({"id": row["message_id"], "body": body})
+        first.sync()
+        second.sync()
+        first.sync()
+        note = first.view()["notes"][0]
+        self.assertEqual({r["body"] for r in note["conflicts"]}, {"첫째 수정", "둘째 수정"})
+        first.change({"id": note["message_id"], "body": "확정한 메모", "heads": note["heads"]})
+        first.sync()
+        second.sync()
+        self.assertEqual(second.view()["notes"][0]["body"], "확정한 메모")
+        self.assertFalse(any("개인 원문".encode() in framed for _, framed in self.google.files.values()))
+        note = first.view()["notes"][0]
+        first.change({"id": note["message_id"]}, delete=True)
+        first.sync()
+        second.sync()
+        self.assertEqual(second.view()["notes"], [])
+
+    def test_advisory_history_fields_and_portable_move(self):
+        workflow = self.app.advisory
+        category = next(iter(__import__("advisory").CATEGORIES))
+        case = workflow.save_case({"category": category, "workflow": True, "client": "가나다식품",
+                                   "question": "가나다식품 수당 문의", "facts": "지급 내역", "inquiry_on": "2026-12-01"})
+        self.assertNotIn("가나다식품", case["question"])
+        case.update(status="approved", approved_at="2026-12-04", draft={"claims": [{"analysis": "승인 답변"}]})
+        approved = workflow._write(case, "collecting")
+        archive = self.app.archive
+        archive.define({"kind": "fields", "name": "사업부", "type": "select", "options": "생산, 총무"})
+        field = archive.get(case["id"])["fields"][0]["id"]
+        archive.save_profile({"id": case["id"], "client": "가나다식품", "inquiry_on": "2026-12-01",
+                              "issues": "수당, 근로시간", "properties": {field: "생산"}})
+        workflow.save_case({"id": case["id"], "revision": approved["revision"], "category": category,
+                            "workflow": True, "question": "새 질의"})
+        detail = archive.get(case["id"])
+        self.assertTrue(any(r["answer"] == "승인 답변" for r in detail["history"]))
+        self.assertEqual(archive.find({"field": field, "value": "생산"})["total"], 1)
+        password = "portable test password"
+        blob = archive.export({"password": password})["content"]
+        other = App(self.root / "newpc").archive
+        token = other.import_chunk({"offset": 0, "content": blob})["token"]
+        self.assertEqual(other.import_data({"token": token, "confirmed": True, "password": password})["cases"], 1)
+        self.assertEqual(other.get(case["id"])["client"], "가나다식품")
+
+    def test_drive_output_and_lbox_exact_reference(self):
+        drive = self.app.drive
+        self.assertEqual(drive.query({"query": "교육"})["files"][0]["id"], "document")
+        staged = drive.read({"id": "document"})
+        with self.assertRaises(ValueError):
+            drive.draft({"token": staged["token"]})
+        result = {"title": "교육계획", "sections": [{"heading": "일정", "paragraphs": ["준비"],
+                                                       "tables": [[["시간", "내용"], ["오전", "교육"]]]}]}
+        with patch("personal_drive.ai.ask", return_value=json.dumps(result)) as ask:
+            drafted = drive.draft({"token": staged["token"], "confirmed": True,
+                                   "excerpt": staged["excerpt"], "brief": "비슷한 양식으로 계획서 작성"})
+            self.assertTrue(ask.call_args.kwargs["isolated"])
+        raw = base64.b64decode(drive.save({"token": drafted["token"]})["content"])
+        with ZipFile(BytesIO(raw)) as archive:
+            self.assertIn(b"<w:tbl>", archive.read("word/document.xml"))
+        workflow = self.app.advisory
+        category = next(iter(__import__("advisory").CATEGORIES))
+        case = workflow.save_case({"category": category, "workflow": True, "question": "근거 조회"})
+        with patch("advisory.LawGoKr.search", return_value=[
+            {"reference_number": "2023다 12345"}, {"reference_number": "2023다123456"}]):
+            rows = workflow.lbox_case({"id": case["id"], "revision": case["revision"], "number": "2023다12345"})
+        self.assertEqual(len(rows["rows"]), 1)
+
+    def test_cng_rejects_changed_ciphertext(self):
+        key = b"k" * 32
+        data = seal(key, b"private data", b"memo")
+        self.assertEqual(unseal(key, data, b"memo"), b"private data")
+        with self.assertRaises(ValueError):
+            unseal(key, data[:-1] + bytes([data[-1] ^ 1]), b"memo")

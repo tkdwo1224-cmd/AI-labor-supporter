@@ -12,6 +12,9 @@ const paths = {
   home: "M3 10.5 12 3l9 7.5V21h-6v-7H9v7H3z",
   calendar: "M4 5h16v16H4z M8 3v4m8-4v4M4 10h16m-11 5 2 2 4-5",
   advisory: "M5 4h10l4 4v12H5z M14 4v5h5 M8 12h8m-8 4h6",
+  archive: "M4 7h16v13H4z M3 4h18v3H3z M9 12h6",
+  memos: "M5 4h14v12l-4 4H5z M15 20v-5h4 M8 8h8m-8 4h5",
+  drive: "M5 7h6l2 2h7v11H4V7z M4 7V5h7l2 2",
   inbox: "m3 6 18 0v13H3z M3 7l9 7 9-7",
   chat: "M4 4h16v13H9l-5 4z",
   search: "M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
@@ -29,8 +32,11 @@ const pages = {
   home: "오늘",
   calendar: "일정과 업무",
   advisory: "노무자문",
+  archive: "자문 보관함",
   inbox: "수신함",
   chat: "채팅",
+  memos: "내 메모",
+  drive: "Google Drive",
   search: "PC 자료 검색",
   tools: "도구함",
   settings: "설정",
@@ -143,10 +149,11 @@ async function refresh(force = true) {
       (!working &&
         !formDirty &&
         !$("#dialog").open &&
-        !["search", "settings", "chat", "advisory"].includes(view))
+        !["search", "settings", "chat", "advisory", "archive", "drive"].includes(view))
     )
       render();
   }
+  if (!force && view === "memos" && !working && !$("#dialog").open) await loadMemos();
 }
 function navigate(id) {
   view = id;
@@ -158,6 +165,8 @@ function navigate(id) {
     loadAdvice();
     watchAdvice();
   }
+  if (id === "memos") loadMemos().catch(errorMsg);
+  if (id === "archive") loadArchive().catch(errorMsg);
 }
 function heading(title, actions = "") {
   return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
@@ -188,7 +197,7 @@ function calendar() {
     `<div class="tabs">${Object.keys(vals)
       .map((k) => btn("tab", k, k === tab ? "selected" : "", k))
       .join("")}</div>` +
-    taskList(data.tasks.filter(vals[tab] || vals["전체"]))
+    taskList(data.tasks.filter(vals[tab] || vals["전체"])) + googleCalendarSection()
   );
 }
 function inbox() {
@@ -214,7 +223,7 @@ function chat() {
     )
     .join("");
   return (
-    heading("채팅", '<div class="actions">' + btn("chat-advice", "자문 작성") + btn("memo-list", "메모 보기") + "</div>") +
+    heading("채팅", '<div class="actions">' + btn("chat-advice", "자문 작성") + btn("nav", "내 메모 관리", "secondary", "memos") + "</div>") +
     `<label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
       .filter((t) => t.enabled)
       .map(
@@ -231,7 +240,7 @@ function chat() {
           "chat-action",
           lastAction.action === "search"
             ? "PC에서 검색 결과 보기"
-            : "일정 변경 검토",
+            : lastAction.action === "drive" ? "Google Drive에서 검색" : "일정 변경 검토",
           "primary",
         )
       : "")
@@ -335,7 +344,10 @@ function render() {
     chat,
     search,
     tools: toolsPage,
-    settings,
+    settings: () => settings() + workspaceSettings(),
+    archive: archivePage,
+    memos: memoPage,
+    drive: drivePage,
   }[view]();
   const input = $("#ask");
   const draft = input ? input.value : "";
@@ -356,6 +368,14 @@ function taskDialog(t = {}) {
       t.status || "open",
     )}</select></label><label>메모<textarea rows="3" name="note">${E(t.note || "")}</textarea></label><div class="actions"><button class="primary">저장</button>${t.id ? btn("snooze", "1시간 미루기", "secondary", t.id) + btn("ask-delete", "삭제", "danger", t.id) : ""}</div></form>`,
   );
+  mobileTaskLabel(t);
+}
+function mobileTaskLabel(t) {
+  if (data.calendar?.settings?.deadlines || data.mobile_labels?.[t.id]) {
+    $("#taskform .actions").insertAdjacentHTML("beforebegin", wfield(
+      "휴대전화 마감 알림 표시 제목 · 선택", "mobile_label",
+      data.mobile_labels?.[t.id], "text", 'maxlength="160"'));
+  }
 }
 const providerHelp = {
   Gmail: [
@@ -605,7 +625,8 @@ document.addEventListener("click", async (ev) => {
     t = data?.tasks.find((x) => x.id === id);
   b.disabled = true;
   try {
-    if (a === "chat-advice") await adviceFromChat();
+    if (a.startsWith("ws-")) await workspaceAction(a.slice(3), id);
+    else if (a === "chat-advice") await adviceFromChat();
     else if (a.startsWith("adv-")) await adviceAction(a.slice(4), id);
     else if (a === "nav") navigate(id);
     else if (a === "close") closeDialog();
@@ -765,6 +786,15 @@ document.addEventListener("click", async (ev) => {
       await refresh();
     } else if (a === "chat-action") {
       const v = lastAction;
+      if (!v) return;
+      if (v.action === "calendar") return calendarProposal(v.items, v.request_id);
+      if (v.action === "drive") {
+        driveQuery = v.query;
+        driveBrief = v.brief;
+        driveResult = data.google.drive ? await api("drive.search", {query:v.query}) : null;
+        navigate("drive");
+        return;
+      }
       lastAction = null;
       if (v.action === "search") {
         searchResults = await api("search", { q: v.query });
@@ -844,6 +874,10 @@ document.addEventListener("submit", async (e) => {
   if (b) b.disabled = true;
   working = true;
   try {
+    if (formId.startsWith("ws-")) {
+      await workspaceSubmit(f, d);
+      return;
+    }
     if (formId.startsWith("adlibrary-")) {
       await submitAdvisoryLibrary(f, d);
       return;
@@ -961,6 +995,8 @@ document.addEventListener("submit", async (e) => {
 refresh()
   .then(() => {
     if (view === "advisory") loadAdvice();
+    if (view === "memos") loadMemos();
+    if (view === "archive") loadArchive();
   })
   .catch((e) => {
     $("#page").textContent = e.message;

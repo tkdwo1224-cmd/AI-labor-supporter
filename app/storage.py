@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime
 from pathlib import Path
 import json
@@ -88,7 +88,7 @@ class Store:
                 )
             ]
 
-    def save_task(self, data):
+    def save_task(self, data, *, db=None):
         title = str(data.get("title", "")).strip()
         if not title or len(title) > 240:
             raise ValueError("제목은 1~240자로 입력해 주세요.")
@@ -105,8 +105,9 @@ class Store:
         if not remind and len(due) > 10:
             remind = due
         source = str(data.get("source", ""))[:300]
-        with self.db() as c:
-            c.execute("BEGIN IMMEDIATE")
+        with (self.db() if db is None else nullcontext(db)) as c:
+            if db is None:
+                c.execute("BEGIN IMMEDIATE")
             task_id = data.get("id")
             if (
                 task_id

@@ -311,6 +311,12 @@ class Pet : Form
                                     String.Join("\n", rows.Take(3).Select(x => (string)x["title"])), ToolTipIcon.Info);
                 Program.Call("native.ack", "alerts", rows);
             }
+            var daily = (Dictionary<string, object>)r["daily"];
+            if (daily.ContainsKey("day") && rows.Count == 0 && notes.Count == 0)
+            {
+                tray.ShowBalloonTip(9000, "하루 업무 요약", Convert.ToString(daily["text"]), ToolTipIcon.Info);
+                Program.Call("native.ack", "daily", daily["day"]);
+            }
             var cmd = (Dictionary<string, object>)r["command"];
             if (cmd.ContainsKey("action"))
                 HandleCommand(cmd);

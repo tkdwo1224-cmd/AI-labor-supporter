@@ -19,7 +19,7 @@ ET.register_namespace("w", W)
 ET.register_namespace("r", R)
 
 
-def file_text(name, encoded):
+def file_text(name, encoded, *, structure=False):
     ext = PurePath(str(name)).suffix.lower()
     if ext not in (".docx", ".txt", ".md", ".markdown"):
         raise ValueError("DOCX·TXT·Markdown 파일을 선택해 주세요.")
@@ -41,15 +41,30 @@ def file_text(name, encoded):
             body = root.find(f"{{{W}}}body")
             if body is None or root.tag != f"{{{W}}}document":
                 raise ValueError("Word 본문을 찾을 수 없습니다.")
-            text = "\n".join(
-                "".join(
+            def paragraph_text(paragraph):
+                value = "".join(
                     node.text or "" if node.tag == f"{{{W}}}t" else
                     "\t" if node.tag == f"{{{W}}}tab" else
                     "\n" if node.tag == f"{{{W}}}br" else ""
                     for node in paragraph.iter()
                 )
-                for paragraph in body.iter(f"{{{W}}}p")
-            )
+                if structure:
+                    style = paragraph.find(f"{{{W}}}pPr/{{{W}}}pStyle")
+                    if style is not None and style.get(f"{{{W}}}val", "").lower().startswith(("heading", "title")):
+                        return "## " + value
+                return value
+            if structure:
+                lines = []
+                for node in body:
+                    if node.tag == f"{{{W}}}p":
+                        lines.append(paragraph_text(node))
+                    elif node.tag == f"{{{W}}}tbl":
+                        lines.extend(" | ".join(" ".join(paragraph_text(p) for p in cell.iter(f"{{{W}}}p"))
+                                                for cell in row.findall(f"{{{W}}}tc"))
+                                     for row in node.findall(f"{{{W}}}tr"))
+                text = "\n".join(lines)
+            else:
+                text = "\n".join(paragraph_text(p) for p in body.iter(f"{{{W}}}p"))
         else:
             if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
                 text = raw.decode("utf-16")
@@ -135,14 +150,14 @@ def _styles():
     return styles
 
 
-def word_document(sections):
+def word_document(sections, *, title="노무자문 승인본"):
     """Build an OOXML package from the same approved sections used for clipboard copy."""
     body_doc = ET.Element(f"{{{W}}}document")
     body = _w(body_doc, "body")
     rels = ET.Element("Relationships", xmlns=PACKAGE)
     ET.SubElement(rels, "Relationship", Id="style", Type=R + "/styles", Target="styles.xml")
-    _paragraph(body, "노무자문 승인본", "Title")
-    for heading, entries in sections:
+    _paragraph(body, title, "Title")
+    for heading, entries, *tables in sections:
         if heading:
             _paragraph(body, heading, "Heading1")
         for label, url in entries:
@@ -155,6 +170,20 @@ def word_document(sections):
             link = _w(paragraph, "hyperlink")
             link.set(f"{{{R}}}id", ident)
             _run(link, label)
+        for matrix in tables[0] if tables else ():
+            table = _w(body, "tbl")
+            properties = _w(table, "tblPr")
+            borders = _w(properties, "tblBorders")
+            for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+                _w(borders, edge, val="single", sz="4", color="D5D9DF")
+            columns = max(map(len, matrix))
+            grid = _w(table, "tblGrid")
+            for _ in range(columns):
+                _w(grid, "gridCol", w=str(9000 // columns))
+            for row in matrix:
+                tr = _w(table, "tr")
+                for value in row + [""] * (columns - len(row)):
+                    _paragraph(_w(tr, "tc"), value)
     props = _w(body, "sectPr")
     _w(props, "pgSz", w="11906", h="16838")
     _w(props, "pgMar", top="1220", right="1330", bottom="1220", left="1330",

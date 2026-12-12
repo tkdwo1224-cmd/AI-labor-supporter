@@ -266,3 +266,34 @@ class PersonalWorkspaceTests(unittest.TestCase):
         self.assertNotIn(draft["details"].encode(), stored)
         with self.assertRaises(ValueError):
             self.app.dispatch("feedback.save", {**draft, "title": "", "preview": True})
+
+    def test_voc_submits_only_after_confirmation_and_preserves_retry(self):
+        endpoint = "https://script.google.com/macros/s/test-voc-receiver/exec"
+        form = {"kind": "오류", "title": "테스트 요청", "details": "테스트 상황", "expected": "정상 실행"}
+        self.app.feedback.endpoint = ""
+        prepared = self.app.dispatch("feedback.prepare", form)
+        ident = prepared["request_id"]
+        self.assertFalse(prepared["configured"])
+        with patch("feedback.deliver") as deliver:
+            with self.assertRaisesRegex(ValueError, "접수처"):
+                self.app.dispatch("feedback.submit", {"request_id": ident, "confirmed": True})
+            deliver.assert_not_called()
+        self.app.feedback.endpoint = endpoint
+        with patch("feedback.deliver", side_effect=ValueError("응답 유실")) as deliver:
+            with self.assertRaisesRegex(ValueError, "확인"):
+                self.app.dispatch("feedback.submit", {"request_id": ident})
+            deliver.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "응답 유실"):
+                self.app.dispatch("feedback.submit", {"request_id": ident, "confirmed": True})
+            first = deliver.call_args.args[1]
+        restarted = App(self.root / "first")
+        restarted.feedback.endpoint = endpoint
+        restarted.store.set("browser", "chrome")
+        self.assertEqual(restarted.dispatch("feedback.draft", {}), form)
+        self.assertEqual(restarted.dispatch("feedback.prepare", form)["request_id"], ident)
+        with patch("feedback.deliver", return_value=ident) as deliver:
+            self.assertEqual(restarted.dispatch("feedback.submit", {"request_id": ident, "confirmed": True}), {"receipt": ident})
+            deliver.assert_called_once_with(endpoint, first)
+            self.assertEqual(restarted.dispatch("feedback.submit", {"request_id": ident, "confirmed": True}), {"receipt": ident})
+            self.assertEqual(deliver.call_count, 1)
+        self.assertEqual(restarted.dispatch("feedback.draft", {}), {})

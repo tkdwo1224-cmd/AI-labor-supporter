@@ -3,12 +3,19 @@ param(
   [string]$OutputDirectory,
   [switch]$Pilot,
   [string]$CodeSigningThumbprint,
-  [string]$TimestampServer
+  [string]$TimestampServer,
+  [string]$FeedbackReceiverUrl = $env:SUPPORTER_FEEDBACK_URL
 )
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $version=(Get-Content -Raw -LiteralPath (Join-Path $repo 'VERSION')).Trim()
 if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
+if(!$FeedbackReceiverUrl -and $env:LOCALAPPDATA){
+  $registeredReceiver=Join-Path $env:LOCALAPPDATA 'AI Labor Supporter/maintainer/feedback-receiver.url'
+  if(Test-Path -LiteralPath $registeredReceiver -PathType Leaf){
+    $FeedbackReceiverUrl=[IO.File]::ReadAllText($registeredReceiver)
+  }
+}
 if(!$OutputDirectory){$OutputDirectory=Join-Path $repo 'dist'}
 $null=New-Item -ItemType Directory -Path $OutputDirectory -Force
 $OutputDirectory=(Resolve-Path -LiteralPath $OutputDirectory).Path
@@ -29,6 +36,14 @@ try {
   Get-ChildItem -LiteralPath (Join-Path $repo 'app') -File -Filter '*.py' | Copy-Item -Destination $target
   Copy-Item -LiteralPath (Join-Path $repo 'app/web') -Destination $target -Recurse
   Copy-Item -LiteralPath (Join-Path $repo 'VERSION'),(Join-Path $repo 'release-public.json') -Destination $target
+  if($FeedbackReceiverUrl){
+    $FeedbackReceiverUrl=$FeedbackReceiverUrl.Trim()
+    if($FeedbackReceiverUrl -cnotmatch '^https://script\.google\.com/macros/s/[A-Za-z0-9_-]{10,250}/exec$'){
+      throw 'VOC 접수처에는 배포된 Google Apps Script /exec 주소를 사용하세요.'
+    }
+    $receiver=@{url=$FeedbackReceiverUrl} | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText((Join-Path $target 'feedback-receiver.json'),$receiver,$utf8)
+  }
   $zip=Join-Path $tmp 'bundle.zip'
   [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $tmp 'payload'),$zip,[IO.Compression.CompressionLevel]::Optimal,$false)
   $csc=Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
@@ -54,7 +69,7 @@ try {
     $signature=Set-AuthenticodeSignature @options
     if($signature.Status -ne 'Valid'){throw ('Windows installer signature check failed: '+$signature.Status)}
   }
-  $manifest=[ordered]@{version=$version;file='AI-Labor-Supporter-Setup.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()}
+  $manifest=[ordered]@{version=$version;file='AI-Labor-Supporter-Setup.exe';sha256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant();feedbackConfigured=[bool]$FeedbackReceiverUrl}
   [IO.File]::WriteAllText((Join-Path $OutputDirectory 'release.json'),($manifest | ConvertTo-Json -Compress),$utf8)
   $distribution=Join-Path $OutputDirectory 'AI-Labor-Supporter-Windows-x64.zip'
   $archivePath=Join-Path $OutputDirectory ('.'+[guid]::NewGuid().ToString('N')+'.zip')

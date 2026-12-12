@@ -20,6 +20,7 @@ from advisory import Advisory, CATEGORIES, TERMS
 from advisory_archive import AdvisoryArchive
 from chat_help import help_reply
 from connections import Connections, protect
+from feedback import Feedback
 from google_workspace import Google
 from personal_calendar import PersonalCalendar, proposal, seoul_now
 from personal_drive import PersonalDrive
@@ -82,6 +83,7 @@ class App:
         self.research_requests = {}
         self.ready_update = None
         self.pilot = os.environ.get("SUPPORTER_UPDATE_CHANNEL") == "pilot"
+        self.feedback = Feedback(self.store, HERE / "feedback-receiver.json", VERSION, self.pilot)
         self.lock = threading.Lock()
         self.chat_lock = threading.Lock()
         self.update_lock = threading.Lock()
@@ -284,30 +286,6 @@ class App:
     @staticmethod
     def private_chat(payload):
         return json.loads(protect(payload, decrypt=True))
-
-    def feedback_draft(self):
-        with self.store.db() as db:
-            row = db.execute("SELECT payload FROM feedback_draft WHERE id=1").fetchone()
-        if row:
-            try:
-                return json.loads(protect(row[0], decrypt=True))
-            except ValueError:
-                pass  # A draft restored from a different Windows account cannot be opened here.
-        return {}
-
-    def save_feedback(self, data):
-        fields = {"kind": 20, "title": 120, "details": 2400, "expected": 600}
-        values = {k: str(data.get(k) or "").strip() for k in fields}
-        if values["kind"] not in ("오류", "사용성 개선", "기능 제안"):
-            raise ValueError("VOC 유형을 선택해 주세요.")
-        if any(len(values[k]) > limit for k, limit in fields.items()):
-            raise ValueError("VOC 제목 또는 본문의 길이를 확인해 주세요.")
-        if data.get("preview") and not (values["title"] and values["details"]):
-            raise ValueError("제목과 수정 요청 내용을 입력해 주세요.")
-        payload = protect(json.dumps(values, ensure_ascii=False).encode())
-        with self.store.db() as db:
-            db.execute("INSERT OR REPLACE INTO feedback_draft VALUES(1,?)", (payload,))
-        return values
 
     def chat_messages(self, *, limit=100, include_private=True):
         where = "" if include_private else "WHERE p.message_id IS NULL"
@@ -589,8 +567,10 @@ class App:
             self.dashboard.refresh_news(force=True)
             return {}
         personal = {
-            "feedback.draft": self.feedback_draft,
-            "feedback.save": lambda: self.save_feedback(d),
+            "feedback.draft": self.feedback.draft,
+            "feedback.save": lambda: self.feedback.save(d),
+            "feedback.prepare": lambda: self.feedback.save(d, prepare=True),
+            "feedback.submit": lambda: self.feedback.submit(d),
             "google.start": lambda: self.google.start(d),
             "google.progress": lambda: self.google.progress(d.get("flow")),
             "google.disconnect": lambda: self.google.disconnect(d.get("feature")) or {},

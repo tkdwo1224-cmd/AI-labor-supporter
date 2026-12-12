@@ -25,6 +25,9 @@ $hash = (Get-FileHash -LiteralPath (Join-Path $Directory $installer)).Hash
 if ($manifest.version -ne $version -or $manifest.file -ne $installer -or $manifest.sha256 -ne $hash) {
     throw 'Installer and release manifest do not match this version.'
 }
+if ($manifest.feedbackConfigured -ne $true) {
+    throw '관리자 VOC 접수처가 연결된 정식 설치 파일을 빌드해 주세요.'
+}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $Directory $distribution))
 try {

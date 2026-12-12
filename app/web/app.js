@@ -340,27 +340,15 @@ function feedbackDialog(draft) {
     <div class="actions"><button type="submit" class="primary" value="preview">접수 내용 확인</button>
     <button type="submit" class="secondary" value="draft" formnovalidate>PC에 임시 저장</button></div></form>`);
 }
-function feedbackPreview(draft) {
-  const address = new URL("https://github.com/tkdwo1224-cmd/AI-labor-supporter/issues/new");
+function feedbackPreview({form: draft, request_id, configured}) {
   const version = "v" + data.version + (data.update.state === "pilot" ? " 시범판" : "");
-  address.searchParams.set("template", "feedback.yml");
-  address.searchParams.set("title", draft.title);
-  address.searchParams.set("app-version", version);
-  address.searchParams.set("request-type", draft.kind);
-  address.searchParams.set("browser", (data.settings.browser || "edge") === "chrome" ? "Google Chrome" : "Microsoft Edge");
-  address.searchParams.set("details", draft.details);
-  if (draft.expected) address.searchParams.set("expected", draft.expected);
-  const clipboardNeeded = address.href.length > 5000;
-  if (clipboardNeeded) {
-    address.searchParams.delete("details");
-    address.searchParams.delete("expected");
-  }
   feedbackPrepared = `하루 비서 ${version}\n유형: ${draft.kind}\n제목: ${draft.title}\n\n발생한 상황이나 개선할 점\n${draft.details}`
     + (draft.expected ? "\n\n기대하는 동작\n" + draft.expected : "");
-  dialog("VOC 접수 내용 확인", `<div class="stack"><p>작성한 내용은 이 PC에 임시 저장되었습니다. 공개 GitHub 양식에 제출하기 전에 고객사명, 계정 정보, 자문 원문을 가려 주세요.</p>
+  dialog("VOC 접수 내용 확인", `<div class="stack"><p>${configured
+    ? "제출하면 아래 내용과 앱 버전·브라우저 종류가 관리자 접수함으로 전달됩니다. 고객사명, 로그인 정보, 자문 원문은 가려 주세요."
+    : "관리자 접수처 연결을 기다리고 있습니다. 작성 내용은 이 PC에 임시 저장했습니다."}</p>
     <pre class="ad-preview" tabindex="0">${E(feedbackPrepared)}</pre>
-    ${clipboardNeeded ? '<p>본문이 길어 GitHub 양식에 붙여넣을 수 있도록 작성 내용을 복사해 주세요.</p>' : ""}
-    <div class="actions"><a class="primary" href="${E(address.href)}" target="_blank" rel="noopener noreferrer">GitHub 접수창 열기 ↗</a>
+    <div class="actions">${configured ? btn("feedback-submit", "제출", "primary", request_id) : ""}
     ${btn("feedback-copy", "작성 내용 복사")}${btn("feedback", "돌아가 수정")}</div></div>`);
 }
 function opts(pairs, v) {
@@ -678,6 +666,11 @@ document.addEventListener("click", async (ev) => {
     else if (a === "close") closeDialog();
     else if (a === "account-overview") accountOverview();
     else if (a === "feedback") feedbackDialog(await api("feedback.draft"));
+    else if (a === "feedback-submit") {
+      const r = await api("feedback.submit", {request_id: id, confirmed: true});
+      dialog("VOC 접수 완료", `<p>관리자 접수함에 전달했습니다.</p><p>접수번호 <code>${E(r.receipt)}</code></p>
+        <div class="actions">${btn("close", "확인", "primary")}</div>`);
+    }
     else if (a === "feedback-copy") {
       await navigator.clipboard.writeText(feedbackPrepared);
       toast("VOC 작성 내용을 복사했습니다.");
@@ -931,7 +924,7 @@ document.addEventListener("submit", async (e) => {
   try {
     if (formId === "feedback-form") {
       const preview = b?.value !== "draft";
-      const draft = await api("feedback.save", {...d, preview});
+      const draft = await api(preview ? "feedback.prepare" : "feedback.save", d);
       if (preview) feedbackPreview(draft);
       else toast("이 PC에 임시 저장했습니다.");
       return;

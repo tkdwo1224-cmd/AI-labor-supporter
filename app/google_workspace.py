@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import os
 import re
 import secrets
 import threading
@@ -25,6 +26,57 @@ SCOPES = {
     "drive_write": ("drive.file",),
     "memo": ("drive.appdata",),
 }
+API_SERVICES = (
+    ((CALENDAR,), "calendar-json.googleapis.com", "Google Calendar API"),
+    ((DRIVE, UPLOAD), "drive.googleapis.com", "Google Drive API"),
+)
+
+
+class GoogleRequestError(ServiceError):
+    def __init__(self, code, state, message, setup_url=""):
+        super().__init__(code)
+        self.state = state
+        self.setup_url = setup_url
+        self.args = (message,)
+
+
+def google_request_error(url, code, raw):
+    try:
+        content = json.loads(raw)
+    except ValueError:
+        content = {}
+    value = content.get("error") if isinstance(content, dict) else None
+    reason = value if isinstance(value, str) else ""
+    parts = []
+    if isinstance(value, dict):
+        for field in ("errors", "details"):
+            items = value.get(field)
+            if isinstance(items, list):
+                parts.extend(item for item in items if isinstance(item, dict))
+    reasons = {item.get("reason") for item in parts if isinstance(item.get("reason"), str)}
+    if reason in {"invalid_client", "deleted_client", "disabled_client", "unauthorized_client"}:
+        return GoogleRequestError(code, "client_setup", "저장된 Google 앱 등록 정보를 사용할 수 없습니다. 데스크톱 앱의 클라이언트 정보를 확인해 주세요.")
+    if code in (408, 429) or 500 <= code <= 599 or reasons & {"rateLimitExceeded", "userRateLimitExceeded", "quotaExceeded", "RATE_LIMIT_EXCEEDED"}:
+        return GoogleRequestError(code, "retry", "Google이 잠시 요청을 처리하지 못했습니다. 잠시 후 다시 확인해 주세요.")
+    if code == 403 and reasons & {"SERVICE_DISABLED", "accessNotConfigured"}:
+        service, title = next(((name, title) for roots, name, title in API_SERVICES
+                               if any(url.startswith(root + "/") for root in roots)), ("", "Google API"))
+        base = "https://console.cloud.google.com/apis/library"
+        link = base + ("/" + service if service else "")
+        for item in parts:
+            metadata = item.get("metadata")
+            if not isinstance(metadata, dict):
+                continue
+            project = re.fullmatch(r"projects/(\d{1,20})", str(metadata.get("consumer", "")))
+            if project and metadata.get("service") == service:
+                link += "?project=" + project[1]
+                break
+        return GoogleRequestError(code, "api_disabled", title + "가 꺼져 있습니다. OAuth 클라이언트를 만든 프로젝트에서 사용 설정한 뒤 다시 확인해 주세요.", link)
+    if reason == "invalid_grant" or code == 401 or reasons & {"ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficientPermissions"}:
+        return GoogleRequestError(code, "reauthorize", "저장된 Google 권한을 갱신할 수 없습니다. Google에서 다시 승인해 주세요.")
+    if code == 403 or reason in ("admin_policy_enforced", "access_denied"):
+        return GoogleRequestError(code, "permission", "Google이 이 기능의 접근을 제한했습니다. 선택한 계정의 권한과 조직의 관리자 설정을 확인해 주세요.")
+    return ServiceError(code)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -47,12 +99,17 @@ def request(url, *, token=None, method="GET", params=None, body=None,
                 return resp.headers.get("Location", "")
             result = resp.read(limit + 1)
     except HTTPError as exc:
-        raise ServiceError(exc.code) from None
+        with exc:
+            error = google_request_error(url, exc.code, exc.read(16_384))
+        raise error from None
     except (OSError, URLError, TimeoutError):
-        raise ValueError("Google에 연결할 수 없습니다. 잠시 후 다시 시도해 주세요.") from None
+        raise GoogleRequestError(0, "retry", "Google에 연결할 수 없습니다. 잠시 후 다시 확인해 주세요.") from None
     if len(result) > limit:
         raise ValueError("Google 응답이 지원 크기를 초과했습니다.")
-    return result if binary else (json.loads(result) if result else {})
+    try:
+        return result if binary else (json.loads(result) if result else {})
+    except ValueError:
+        raise GoogleRequestError(502, "retry", "Google 응답을 읽지 못했습니다. 잠시 후 다시 확인해 주세요.") from None
 
 
 class Google:
@@ -70,10 +127,20 @@ class Google:
         return {feature: {"email": row["email"], "project": row["client_id"]}
                 for feature, row in self.accounts().items()}
 
+    @staticmethod
+    def managed_client():
+        client = os.environ.get("SUPPORTER_GOOGLE_CLIENT_ID", "").strip()
+        secret = os.environ.get("SUPPORTER_GOOGLE_CLIENT_SECRET", "").strip()
+        return {"client_id": client, "client_secret": secret} if GMAIL_CLIENT_ID.fullmatch(client) and len(secret) <= 512 else {}
+
     def start(self, d):
         feature = d.get("feature")
-        client = str(d.get("client_id", "")).strip()
-        secret = str(d.get("client_secret", "")).strip()
+        if feature not in SCOPES:
+            raise ValueError("연결할 Google 기능을 선택해 주세요.")
+        saved = self.accounts().get(feature, {})
+        source = saved if d.get("use_saved") is True else self.managed_client() if d.get("managed") is True else d
+        client = str(source.get("client_id", "")).strip()
+        secret = str(source.get("client_secret", "")).strip()
         if feature not in SCOPES or not GMAIL_CLIENT_ID.fullmatch(client) or len(secret) > 512:
             raise ValueError("Google Cloud의 데스크톱 앱 클라이언트 정보를 확인해 주세요.")
         state = secrets.token_urlsafe(28)
@@ -87,19 +154,22 @@ class Google:
             self.flows[state] = dict(feature=feature, client_id=client, client_secret=secret,
                                      verifier=verifier, redirect=redirect, status="pending", expires=cutoff + 600)
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
-        return {"flow": state, "url": AUTH + "?" + urlencode({
+        options = {
             "client_id": client, "redirect_uri": redirect, "response_type": "code",
             "code_challenge": challenge, "code_challenge_method": "S256", "state": state,
             "scope": "openid email " + " ".join("https://www.googleapis.com/auth/" + s for s in SCOPES[feature]),
             "access_type": "offline", "prompt": "consent select_account",
-        })}
+        }
+        if saved.get("email") and saved.get("client_id") == client:
+            options.update(login_hint=saved["email"], prompt="consent")
+        return {"flow": state, "url": AUTH + "?" + urlencode(options)}
 
     def progress(self, state):
         with self.lock:
             row = self.flows.get(state)
             if not row or row["expires"] <= time.monotonic():
                 return {"status": "expired"}
-            return {k: row[k] for k in ("status", "message") if k in row}
+            return {k: row[k] for k in ("status", "message", "feature") if k in row}
 
     def callback(self, state, code):
         with self.lock:
@@ -112,10 +182,12 @@ class Google:
                 raise ValueError("Google 권한 부여가 취소되었습니다.")
             result = self.exchange(row, authorization_code=code)
             granted = set(result.get("scope", "").split())
+            if not isinstance(result, dict):
+                raise GoogleRequestError(502, "retry", "Google 인증 응답을 읽지 못했습니다. 잠시 후 다시 확인해 주세요.")
             if not result.get("refresh_token") or any(
                 "https://www.googleapis.com/auth/" + scope not in granted for scope in SCOPES[row["feature"]]
             ):
-                raise ValueError("필요한 Google 권한에 모두 동의한 뒤 다시 연결해 주세요.")
+                raise GoogleRequestError(403, "reauthorize", "필요한 Google 권한에 모두 동의한 뒤 다시 연결해 주세요.")
             profile = request(PROFILE, token=result["access_token"])
             if not profile.get("sub") or not profile.get("email") or not profile.get("email_verified"):
                 raise ValueError("Google 계정을 확인할 수 없습니다.")
@@ -128,14 +200,14 @@ class Google:
                 self.vault.update(workspace_google=accounts)
                 self.tokens.pop(feature, None)
                 row["status"] = "connected"
-        except (ValueError, KeyError):
+        except (ValueError, KeyError) as exc:
             with self.lock:
                 row["status"] = "failed"
-                row["message"] = "Google 연결에 실패했습니다. 앱 설정과 선택한 계정·권한을 확인해 주세요."
+                row["message"] = str(exc) if isinstance(exc, GoogleRequestError) else "Google 연결에 실패했습니다. 앱 설정과 선택한 계정·권한을 확인해 주세요."
             raise ValueError(row["message"]) from None
         finally:
             with self.lock:
-                self.flows[state] = {k: row[k] for k in ("status", "message", "expires") if k in row}
+                self.flows[state] = {k: row[k] for k in ("status", "message", "expires", "feature") if k in row}
 
     @staticmethod
     def exchange(row, *, authorization_code=None):
@@ -165,12 +237,9 @@ class Google:
             saved = self.tokens.get(feature)
             if saved and saved[1] > time.monotonic():
                 return saved[0]
-            try:
-                result = self.exchange(row)
-            except ServiceError as exc:
-                if exc.code in (400, 401):
-                    raise ValueError("Google 인증이 만료되었습니다. 설정에서 다시 연결해 주세요.") from None
-                raise
+            result = self.exchange(row)
+            if not isinstance(result, dict) or not result.get("access_token"):
+                raise GoogleRequestError(502, "retry", "Google 인증 응답을 읽지 못했습니다. 잠시 후 다시 확인해 주세요.")
             token = result["access_token"]
             self.tokens[feature] = token, time.monotonic() + max(0, int(result.get("expires_in", 0)) - 60)
             return token
@@ -183,7 +252,34 @@ class Google:
             self.tokens.pop(feature, None)
 
     def call(self, feature, url, *, identity=None, **kwargs):
-        return request(url, token=self.access(feature, identity), **kwargs)
+        token = self.access(feature, identity)
+        try:
+            return request(url, token=token, **kwargs)
+        except ServiceError as exc:
+            if exc.code != 401 or kwargs.get("method", "GET") != "GET":
+                raise
+            with self.lock:
+                if self.tokens.get(feature, (None,))[0] == token:
+                    self.tokens.pop(feature, None)
+            return request(url, token=self.access(feature, identity), **kwargs)
+
+    def check(self, feature, calendar_list):
+        if feature not in SCOPES:
+            raise ValueError("확인할 Google 기능을 선택해 주세요.")
+        if feature not in self.accounts():
+            return {"state": "connect"}
+        try:
+            if feature == "calendar":
+                return {"state": "ready", "calendars": calendar_list()}
+            params = {"pageSize": 1, "fields": "kind"}
+            if feature == "memo":
+                params["spaces"] = "appDataFolder"
+            self.call(feature, DRIVE + "/files", params=params)
+        except GoogleRequestError as exc:
+            return {"state": exc.state, "message": str(exc), "setup_url": exc.setup_url}
+        except ServiceError as exc:
+            return {"state": "error", "message": str(exc)}
+        return {"state": "ready"}
 
 
 def multipart(metadata, data, mime):

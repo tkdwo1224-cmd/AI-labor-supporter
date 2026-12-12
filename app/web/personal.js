@@ -50,14 +50,16 @@ function blobDownload(filename, content, mime) {
 function workspaceSettings() {
   return '<section class="card stack space"><h2>개인 업무 연결</h2>' +
     Object.entries(workspaceFeatures).map(([k, title]) =>
-      wrow(title, data.google?.[k]?.email || "연결 필요", wbtn("connect", data.google?.[k] ? "다시 연결" : "연결", k) +
-        (data.google?.[k] ? wbtn("disconnect", "연결 해제", k) : ""))).join("") +
+      wrow(title, data.google?.[k]?.email || "연결 필요", data.google?.[k]
+        ? wbtn("google-check", "연결 확인", k) + wbtn("disconnect", "연결 해제", k)
+        : wbtn("connect", "연결", k))).join("") +
     '<div class="actions">' + wbtn("calendar-settings", "일정·마감 캘린더 설정") +
     wbtn("digest", "Gmail 일일 요약 설정") + '</div></section>';
 }
 
-function workspaceConnect(feature) {
-  const same = Object.values(data.google || {})[0]?.project || "";
+function workspaceConnect(feature, manual = false) {
+  if (data.google_managed && !manual) return startWorkspaceApproval({feature, managed:true});
+  const same = data.google?.[feature]?.project || Object.values(data.google || {})[0]?.project || "";
   dialog(workspaceFeatures[feature] + " 연결", '<form id="ws-google" class="stack">' +
     '<p>본인 Google Cloud 프로젝트에서 기능에 맞는 API를 사용 설정하고 데스크톱 앱 OAuth 클라이언트를 만드세요. 같은 Google 계정과 앱 정보를 다른 PC에서도 사용하세요.</p>' +
     '<p><a href="https://support.google.com/cloud/answer/15549945" target="_blank" rel="noreferrer">Google 개인 모드 설정 가이드 ↗</a></p>' +
@@ -65,6 +67,32 @@ function workspaceConnect(feature) {
     '<input name="feature" type="hidden" value="' + E(feature) + '">' +
     wfield("데스크톱 앱 클라이언트 ID", "client_id", same, "text", "required") +
     wfield("클라이언트 보안 비밀", "client_secret", "", "password", 'autocomplete="off"') + wsubmit("Google 권한 연결 시작") + '</form>');
+}
+
+async function startWorkspaceApproval(args) {
+  const flow = await api("google.start", args);
+  dialog("Google 연결 확인", '<div class="stack"><p>Google 계정에서 필요한 권한을 승인한 뒤 연결을 확인하세요.</p>' +
+    '<div class="actions"><a class="button primary" target="_blank" rel="noopener noreferrer" href="' +
+    E(flow.url) + '">Google 권한 승인 열기 ↗</a>' + wbtn("oauth-check", "연결 확인", flow.flow) +
+    wbtn("google-manual", "앱 정보 변경", args.feature) + '</div></div>');
+}
+
+async function checkWorkspace(feature) {
+  const result = await api("google.check", {feature});
+  if (result.state === "connect") return workspaceConnect(feature);
+  if (result.state === "ready") {
+    if (feature === "calendar") return calendarSettings(result.calendars);
+    closeDialog();
+    return toast(workspaceFeatures[feature] + " 조회에 성공했습니다.");
+  }
+  const action = result.state === "reauthorize" ? wbtn("google-reauthorize", "저장된 앱으로 다시 연결", feature, "primary") :
+    result.state === "client_setup" ? wbtn("google-manual", "앱 정보 변경", feature, "primary") :
+    wbtn("google-check", "다시 확인", feature, "primary");
+  const help = result.setup_url
+    ? '<a href="' + E(result.setup_url) + '" target="_blank" rel="noopener noreferrer">Google Cloud 설정 열기 ↗</a>' : "";
+  dialog(workspaceFeatures[feature] + " 연결 확인", '<p>' + E(result.message) +
+    '</p><div class="actions space">' + action + help +
+    (result.state === "reauthorize" ? wbtn("google-manual", "앱 정보 변경", feature) : "") + '</div>');
 }
 
 function googleCalendarSection(showEvents = true) {
@@ -98,12 +126,14 @@ function calendarProposal(items, requestId = crypto.randomUUID()) {
     wcheck("날짜·시간과 대상 캘린더를 확인했습니다.") + wsubmit("확인 후 반영") + '</form>');
 }
 
-async function calendarSettings() {
-  if (!data.google?.calendar) return workspaceConnect("calendar");
-  const calendars = await api("calendar.calendars");
+function calendarSettings(calendars) {
+  if (!calendars.length) {
+    return dialog("일정·마감 캘린더 선택", '<p>이 계정에서 직접 소유한 캘린더가 없습니다. Google 캘린더에서 사용할 캘린더를 만든 뒤 다시 확인하세요.</p>' +
+      wbtn("google-check", "다시 확인", "calendar"));
+  }
   const defaults = data.calendar.settings || {};
   const options = calendars.map(r => [r.id, r.title]);
-  const target = defaults.calendar || calendars.find(r => r.primary)?.id || options[0]?.[0];
+  const target = calendars.find(r => r.id === defaults.calendar)?.id || calendars.find(r => r.primary)?.id || options[0][0];
   dialog("일정·마감 캘린더 선택", '<form id="ws-calendar-settings" class="stack">' +
     wselect("회의를 등록할 캘린더", "calendar", options, target) +
     wselect("휴대전화 업무 마감용 비공개 캘린더", "deadlines", [["", "사용 안 함"], ...options], defaults.deadlines || "") +
@@ -336,6 +366,9 @@ async function workspaceAction(action, id) {
     case "month-task": return taskDialog({due: id});
     case "month-meeting": return calendarProposal([{kind:"meeting", start:id}]);
     case "connect": return workspaceConnect(id);
+    case "google-manual": return workspaceConnect(id, true);
+    case "google-check": return checkWorkspace(id);
+    case "google-reauthorize": return startWorkspaceApproval({feature:id, use_saved:true});
     case "disconnect":
       return dialog("연결 해제 확인", '<p>' + E(workspaceFeatures[id]) +
         '을 이 PC에서 해제합니다. Google의 기존 일정과 파일은 계정에 보관됩니다.</p>' +
@@ -348,15 +381,14 @@ async function workspaceAction(action, id) {
     case "oauth-check": {
       const result = await api("google.progress", {flow:id});
       if (result.status === "connected") {
-        closeDialog();
         await refresh();
-        toast("Google 권한 연결을 완료했습니다.");
+        return checkWorkspace(result.feature);
       } else if (["failed", "expired"].includes(result.status)) {
         throw Error(result.message || "연결 요청을 다시 시작해 주세요.");
       } else toast("Google 계정에서 동의를 마친 뒤 다시 확인해 주세요.");
       return;
     }
-    case "calendar-settings": return calendarSettings();
+    case "calendar-settings": return checkWorkspace("calendar");
     case "calendar-sync":
       await api("calendar.sync");
       await refresh();
@@ -488,13 +520,7 @@ async function workspaceAction(action, id) {
 
 async function workspaceSubmit(form, d) {
   switch (form.getAttribute("id")) {
-    case "ws-google": {
-      const flow = await api("google.start", d);
-      dialog("Google 연결 확인", '<div class="stack"><p>Google 계정에서 권한 승인을 마친 뒤 연결을 확인하세요.</p>' +
-        '<div class="actions"><a class="button primary" target="_blank" rel="noopener noreferrer" href="' +
-        E(flow.url) + '">Google 권한 승인 열기 ↗</a>' + wbtn("oauth-check", "연결 확인", flow.flow) + '</div></div>');
-      return;
-    }
+    case "ws-google": return startWorkspaceApproval(d);
     case "ws-calendar-settings":
       await api("calendar.configure", d);
       await refresh();

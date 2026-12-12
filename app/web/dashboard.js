@@ -129,16 +129,19 @@ function dashboardHome() {
     "현재 등록된 기한과 회신 대기 상태를 확인하세요.";
   return `<p class="eyebrow">${new Date().toLocaleDateString("ko-KR", {year:"numeric", month:"long", day:"numeric", weekday:"long"})}</p>
     ${heading("오늘", data.onboarding ? "" : btn("new", icon("plus") + " 일정 추가", "primary"))}
-    ${data.onboarding ? firstSteps() : `
-    <section class="focus daily"><div><h2>하루 브리핑</h2><p>${E(summary)}</p></div><img src="/haru.png" alt="" width="104" height="104"></section>
+    ${data.onboarding ? firstSteps() : ""}
+    <div class="dashboard-grid">
+    ${data.onboarding ? "" : `<section class="focus daily briefing"><div><h2>하루 브리핑</h2><p>${E(summary)}</p></div><img src="/haru.png" alt="" width="104" height="104"></section>
     <section class="agenda"><div class="sectionhead"><h2>오늘의 업무</h2>${rows.length ? `<span class="muted small">${status} · ${rows.length}건</span>` : ""}</div>
     ${taskList(ranked, reasons)}
     ${meetings.length ? '<section class="card stack space"><h3>오늘 Google 일정</h3>' +
       meetings.map(r => wrow(r.title, r.all_day ? "종일" : r.start.slice(11) + " ~ " + r.end.slice(11))).join("") +
       '</section>' : ""}
     ${upcoming.length ? `<details class="upcoming" data-detail="upcoming" ${expandedFeeds.has("upcoming") ? "open" : ""}><summary>다음 일정 · ${upcoming.length}건</summary>${taskList(upcoming)}</details>` : ""}</section>`}
+    <section class="dashboard-news">
     <div class="sectionhead"><h2>노동관계법령 소식</h2>${btn("news.refresh", "지금 새로고침")}</div>
-    <div class="splitgrid">${feedSection(dash.news || [], "official", "공식 발표")}${feedSection(dash.news || [], "press", "언론 보도")}</div>`;
+    <div class="splitgrid">${feedSection(dash.news || [], "official", "공식 발표")}${feedSection(dash.news || [], "press", "언론 보도")}</div>
+    </section></div>`;
 }
 
 function memoControls(m) {

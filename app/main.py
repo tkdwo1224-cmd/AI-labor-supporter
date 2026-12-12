@@ -34,11 +34,16 @@ from storage import Store, now
 import updates
 
 HERE = Path(__file__).resolve().parent
-VERSION = (
-    (HERE / "VERSION").read_text("utf-8-sig").strip()
-    if (HERE / "VERSION").exists()
-    else (HERE.parent / "VERSION").read_text().strip()
-)
+
+
+def version_value(name):
+    path = HERE / name
+    return (path if path.is_file() else HERE.parent / name).read_text("utf-8-sig").strip()
+
+
+VERSION = version_value("VERSION")
+DISPLAY_VERSION = version_value("DISPLAY_VERSION")
+DEFAULT_THEME = "lounge"
 
 
 def backup_contents(db):
@@ -113,10 +118,12 @@ class App:
         notion = self.conn.notion_state()
         return {
             "version": VERSION,
+            "display_version": DISPLAY_VERSION,
             "tasks": tasks,
             "dashboard": self.dashboard.view(tasks),
             "memos": self.store.listing("memos"),
             "google": self.google.status(),
+            "google_managed": bool(self.google.managed_client()),
             "calendar": self.calendar.view(),
             "mobile_labels": self.calendar.mobile_labels(),
             "inbox": self.store.listing("inbox"),
@@ -655,6 +662,7 @@ class App:
             "feedback.submit": lambda: self.feedback.submit(d),
             "google.start": lambda: self.google.start(d),
             "google.progress": lambda: self.google.progress(d.get("flow")),
+            "google.check": lambda: self.google.check(d.get("feature"), self.calendar.calendars),
             "google.disconnect": lambda: self.google.disconnect(d.get("feature")) or {},
             "calendar.calendars": self.calendar.calendars,
             "calendar.configure": lambda: self.calendar.configure(d),
@@ -698,7 +706,7 @@ class App:
         elif op == "chat":
             return self.chat(d)
         elif op == "settings":
-            for k in ("browser", "theme", "search_folder", "file_contents", "engine"):
+            for k in ("browser", "theme", "motion", "search_folder", "file_contents", "engine"):
                 if k not in d:
                     continue
                 v = d[k]
@@ -706,11 +714,14 @@ class App:
                     v = search_files.configure(str(v))
                 elif k == "file_contents":
                     v = bool(v)
+                elif k == "motion":
+                    if not isinstance(v, bool):
+                        raise ValueError("화면 움직임 설정을 확인해 주세요.")
                 elif (
                     v
                     not in {
                         "browser": ["edge", "chrome"],
-                        "theme": ["codex", "dark", "desk"],
+                        "theme": [DEFAULT_THEME, "cobalt", "midnight", "codex", "dark", "desk"],
                         "engine": ["Codex", "Claude"],
                     }[k]
                 ):
@@ -887,7 +898,7 @@ class App:
                     t for t in s.listing("tools") if t["enabled"] and t["pet"]
                 ],
                 "browser": settings.get("browser", "edge"),
-                "theme": settings.get("theme", "codex"),
+                "theme": settings.get("theme", DEFAULT_THEME),
             }
         elif op == "native.research_result":
             with self.lock:
@@ -979,8 +990,8 @@ def run():
             pass
 
         def reply(self, status, body, typ="application/json; charset=utf-8"):
-            if isinstance(body, dict):
-                body = json.dumps(body, ensure_ascii=False).encode()
+            if not isinstance(body, bytes):
+                body = json.dumps(body, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", typ)
             self.send_header("Content-Length", str(len(body)))
@@ -1033,6 +1044,7 @@ def run():
                 "/haru.png": "haru.png",
                 "/haru-face.png": "haru-face.png",
                 "/app.css": "app.css",
+                "/themes.css": "themes.css",
                 "/icon.svg": "icon.svg",
             }
             if u.path not in assets:

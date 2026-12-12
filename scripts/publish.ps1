@@ -9,8 +9,11 @@ if (!$Directory) { $Directory = Join-Path $repo 'dist' }
 if (!$ProtectedKey) { $ProtectedKey = Join-Path $env:LOCALAPPDATA 'AI Labor Supporter/maintainer/release-signing.dpapi' }
 $Directory = (Resolve-Path -LiteralPath $Directory).Path
 $version = (Get-Content -Raw -LiteralPath (Join-Path $repo 'VERSION')).Trim()
+$displayVersion = (Get-Content -Raw -LiteralPath (Join-Path $repo 'DISPLAY_VERSION')).Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
+if ($displayVersion -cnotmatch '^v\d+$') { throw 'Invalid display version.' }
 $tag = 'v' + $version
+$name = '하루 비서 ' + $displayVersion
 $remote = 'tkdwo1224-cmd/AI-labor-supporter'
 $api = 'https://api.github.com/repos/' + $remote
 $head = (git -C $repo rev-parse HEAD).Trim()
@@ -56,7 +59,7 @@ $releases = Invoke-RestMethod ($api+'/releases?per_page=100') -Headers $headers
 $release = $releases | Where-Object { $_.tag_name -eq $tag } | Select-Object -First 1
 if ($release -and !$release.draft) { throw "$tag already exists. Published releases are immutable for this publisher." }
 if (!$release) {
-    $body = @{tag_name=$tag;target_commitish=$head;name=('하루 비서 '+$tag);body=$Notes;draft=$true} | ConvertTo-Json
+    $body = @{tag_name=$tag;target_commitish=$head;name=$name;body=$Notes;draft=$true} | ConvertTo-Json
     $release = Invoke-RestMethod ($api+'/releases') -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
 }
 if ($release.target_commitish -ne $head) { throw 'The existing draft belongs to another revision.' }

@@ -1,0 +1,207 @@
+:root[data-theme="lounge"] {
+  --bg: #f8f4eb;
+  --rail: #eee7d8;
+  --surface: #f2ecdf;
+  --card: #fffdf8;
+  --ink: #25382e;
+  --muted: #536459;
+  --line: #ded6c5;
+  --accent: #37634b;
+  --tint: #e6eedf;
+  --selected: #dce7d7;
+  --inverse: #fffdf8;
+  --shadow: 0 8px 28px #443e2710;
+  --radius: 18px;
+  --brief-bg: #e1edda;
+  --brief-ink: #253f30;
+  --brief-rule: #ccd7be;
+  --hero-end: #f5dfc4;
+  --due: #994924;
+  --waiting: #745231;
+}
+:root[data-theme="cobalt"] {
+  --bg: #edf3fa;
+  --rail: #e3ecf8;
+  --surface: #e3ebf7;
+  --card: #fff;
+  --ink: #172b52;
+  --muted: #495d7a;
+  --line: #cdd9e9;
+  --accent: #2256be;
+  --tint: #e2ecfc;
+  --selected: #d4e3fa;
+  --inverse: #fff;
+  --shadow: 0 5px 20px #193e7a12;
+  --radius: 9px;
+  --brief-bg: #dce8fb;
+  --brief-ink: #172b52;
+  --brief-rule: #c0d2ed;
+  --hero-end: #f1f6ff;
+  --due: #9c3b29;
+  --waiting: #61518e;
+}
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg: #1b192d;
+  --rail: #151325;
+  --surface: #2d2944;
+  --card: #242038;
+  --ink: #f4edff;
+  --muted: #c4b7dd;
+  --line: #49415e;
+  --accent: #ffd19d;
+  --tint: #3b304e;
+  --selected: #3b304e;
+  --inverse: #221a2d;
+  --shadow: 0 8px 26px #0b081f40;
+  --radius: 15px;
+  --brief-bg: #352b4e;
+  --brief-ink: #f8edff;
+  --brief-rule: #5e4879;
+  --hero-end: #4a304e;
+  --due: #ffaf93;
+  --waiting: #e8c2ff;
+}
+
+:root:is([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) {
+  --main-button: var(--accent);
+  --section-gap: clamp(14px, 2.2vw, 24px);
+}
+.dashboard-grid { display: grid; gap: 18px; }
+.dashboard-grid > *, .dashboard-news > * { min-width: 0; }
+.dashboard-grid > .briefing { margin-bottom: 0; }
+.dashboard-news > .sectionhead { margin-top: 0; gap: 10px; flex-wrap: wrap; }
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .dashboard-grid {
+  gap: var(--section-gap);
+  align-items: start;
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) :is(.primary, .send),
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) :is(.primary, .send):hover {
+  background: var(--main-button);
+  color: var(--inverse);
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) #rail button.active {
+  color: var(--accent);
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .focus.daily {
+  background: linear-gradient(115deg, var(--brief-bg) 25%, var(--hero-end));
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) :is(.dashboard-grid .card, .agenda, .briefing) {
+  box-shadow: var(--shadow);
+}
+[data-theme="lounge"] .briefing {
+  min-height: 150px;
+  padding-block: clamp(16px, 3vw, 30px);
+}
+[data-theme="cobalt"] .agenda {
+  border-inline-start: 4px solid var(--accent);
+}
+[data-theme="midnight"] #page[data-view="home"] {
+  background: radial-gradient(ellipse at 82% 4%, #5a38633d, transparent 54%);
+}
+[data-theme="midnight"] .relation-graph text { fill: var(--inverse); }
+[data-theme="midnight"] .danger { color: var(--due); }
+
+.task-row[data-task-state="overdue"] .task-date { color: var(--due, var(--accent)); }
+.task-row[data-task-state="waiting"] .task-date { color: var(--waiting, var(--accent)); }
+.calendar-day.is-today { box-shadow: inset 0 -2px var(--accent); }
+.calendar-chip {
+  background: var(--tint);
+  border-radius: 4px;
+  padding-inline: 4px;
+}
+.calendar-chip[data-kind="task"] { background: var(--surface); }
+.calendar-chip[data-kind="overdue"] { color: var(--due, var(--accent)); }
+
+[data-theme="lounge"] [data-provider="Gmail"] { --provider-rule: #af7856; }
+[data-theme="lounge"] [data-provider="네이버"] { --provider-rule: #638468; }
+[data-theme="lounge"] [data-provider="다음"] { --provider-rule: #6885a5; }
+[data-theme="lounge"] [data-provider="Notion"] { --provider-rule: #82768c; }
+[data-theme="cobalt"] [data-provider="Gmail"] { --provider-rule: #ad615c; }
+[data-theme="cobalt"] [data-provider="네이버"] { --provider-rule: #427c6c; }
+[data-theme="cobalt"] [data-provider="다음"] { --provider-rule: #4f78c5; }
+[data-theme="cobalt"] [data-provider="Notion"] { --provider-rule: #6f648f; }
+[data-theme="midnight"] [data-provider="Gmail"] { --provider-rule: #e09c82; }
+[data-theme="midnight"] [data-provider="네이버"] { --provider-rule: #8ac6a6; }
+[data-theme="midnight"] [data-provider="다음"] { --provider-rule: #8fa9ed; }
+[data-theme="midnight"] [data-provider="Notion"] { --provider-rule: #bf9fdc; }
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .card[data-provider] {
+  border-block-start: 3px solid var(--provider-rule, var(--line));
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .msg.user {
+  background: var(--tint);
+  border: 1px solid var(--line);
+  border-end-end-radius: 5px;
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .msg.assistant {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  border-end-start-radius: 5px;
+  padding-inline-start: 16px;
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) #page[data-view="advisory"] [role="status"] {
+  border-inline-start: 3px solid var(--accent);
+  background: var(--tint);
+  padding: 8px 12px;
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) :is(.drop, .relation-graph) {
+  background: var(--tint);
+  border-radius: var(--radius);
+}
+:root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) #page:is([data-view="memos"], [data-view="drive"], [data-view="search"]) .item:hover {
+  background: var(--surface);
+}
+
+@media (min-width: 1080px) {
+  [data-theme="lounge"] .dashboard-grid:has(.briefing) {
+    grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr);
+    grid-template-areas: "brief brief" "agenda news";
+  }
+  [data-theme="cobalt"] .dashboard-grid:has(.briefing) {
+    grid-template-columns: minmax(0, 1.26fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "agenda brief" "agenda news";
+  }
+  [data-theme="midnight"] .dashboard-grid:has(.briefing) {
+    grid-template-columns: minmax(0, 1.28fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "brief news" "agenda news";
+  }
+  [data-theme="lounge"] .dashboard-grid > .briefing,
+  [data-theme="cobalt"] .dashboard-grid > .briefing,
+  [data-theme="midnight"] .dashboard-grid > .briefing { grid-area: brief; }
+  :root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .dashboard-grid > .agenda { grid-area: agenda; }
+  :root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .dashboard-grid:has(.briefing) .dashboard-news { grid-area: news; }
+  :root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .dashboard-grid:has(.briefing) .splitgrid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+}
+@media (min-width: 1220px) {
+  [data-theme="cobalt"] #rail {
+    position: sticky;
+    inset: 0 0 auto;
+    z-index: 4;
+    flex-direction: row;
+    align-items: center;
+    width: 100%;
+    height: 56px;
+    padding: 4px 16px;
+    overflow: auto hidden;
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  [data-theme="cobalt"] .rail-brand { flex: none; white-space: nowrap; margin: 0 12px 0 0; }
+  [data-theme="cobalt"] #rail button { width: auto; min-height: 38px; padding-inline: 8px; gap: 5px; white-space: nowrap; }
+  [data-theme="cobalt"] #rail button.active::after { display: none; }
+  [data-theme="cobalt"] #rail .split { display: none; }
+  [data-theme="cobalt"] #rail .bottom { margin: 0 0 0 auto; }
+  [data-theme="cobalt"] main { margin-left: 0; }
+  [data-theme="cobalt"] .bar { top: 56px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-motion="true"] :is(#rail button, .calendar-day, .secondary, .headline, .drop) {
+    transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+  }
+}

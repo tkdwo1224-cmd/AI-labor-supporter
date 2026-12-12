@@ -9,7 +9,9 @@ param(
 $ErrorActionPreference='Stop'
 $repo=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $version=(Get-Content -Raw -LiteralPath (Join-Path $repo 'VERSION')).Trim()
+$displayVersion=(Get-Content -Raw -LiteralPath (Join-Path $repo 'DISPLAY_VERSION')).Trim()
 if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Invalid version'}
+if($displayVersion -cnotmatch '^v\d+$'){throw 'Invalid display version'}
 if(!$FeedbackReceiverUrl -and $env:LOCALAPPDATA){
   $registeredReceiver=Join-Path $env:LOCALAPPDATA 'AI Labor Supporter/maintainer/feedback-receiver.url'
   if(Test-Path -LiteralPath $registeredReceiver -PathType Leaf){
@@ -41,7 +43,7 @@ try {
   Get-ChildItem -LiteralPath (Join-Path $repo 'app') -File -Filter '*.py' | Copy-Item -Destination $target
   [IO.Compression.ZipFile]::ExtractToDirectory($pdfWheel,$target)
   Copy-Item -LiteralPath (Join-Path $repo 'app/web') -Destination $target -Recurse
-  Copy-Item -LiteralPath (Join-Path $repo 'VERSION'),(Join-Path $repo 'release-public.json') -Destination $target
+  Copy-Item -LiteralPath (Join-Path $repo 'VERSION'),(Join-Path $repo 'DISPLAY_VERSION'),(Join-Path $repo 'release-public.json') -Destination $target
   if($FeedbackReceiverUrl){
     $FeedbackReceiverUrl=$FeedbackReceiverUrl.Trim()
     if($FeedbackReceiverUrl -cnotmatch '^https://script\.google\.com/macros/s/[A-Za-z0-9_-]{10,250}/exec$'){
@@ -84,11 +86,11 @@ try {
     try {
       $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$exe,'AI-Labor-Supporter-Setup.exe',[IO.Compression.CompressionLevel]::NoCompression)
       $guide=Join-Path $tmp 'START-HERE.txt'
-      $intro=''
+      $intro="하루 비서 $displayVersion · 업데이트 빌드 $version"+[Environment]::NewLine+[Environment]::NewLine
       $updateGuide="다시 열려면 시작 메뉴에서 '하루 비서'를 검색하세요."+[Environment]::NewLine+
         '설정에서 업데이트를 확인할 수 있습니다. 새 정식 버전은 GitHub 릴리스에서 자동으로 받아 적용합니다.'
       if($Pilot){
-        $intro="하루 비서 v$version 시범판"+[Environment]::NewLine+
+        $intro="하루 비서 $displayVersion 시범판 · 업데이트 빌드 $version"+[Environment]::NewLine+
           "정식판이나 기존 시범판이 실행 중이면 펫을 우클릭해 '끝내기'를 선택한 뒤 설치 파일을 실행하세요."+[Environment]::NewLine+
           "시범판 데이터는 %LOCALAPPDATA%\AI Labor Supporter Pilot 폴더에 보관합니다."+[Environment]::NewLine+[Environment]::NewLine
         $updateGuide="다시 열려면 시작 메뉴에서 '하루 비서 시범판'을 검색하세요."+[Environment]::NewLine+

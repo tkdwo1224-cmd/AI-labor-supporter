@@ -95,7 +95,13 @@ async function api(op, body = {}, signal) {
     body: JSON.stringify({ ...body, op }),
   });
   if (r.status === 403) throw Error("펫에서 비서 창을 다시 열어 주세요.");
-  const j = await r.json();
+  let j;
+  try {
+    j = await r.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    throw Error("하루 비서 응답을 읽지 못했습니다. 펫에서 비서 창을 다시 열고 시도해 주세요.");
+  }
   if (!r.ok) throw Error(j.error || "요청을 완료하지 못했습니다.");
   return j;
 }
@@ -161,11 +167,16 @@ async function refresh(force = true) {
   if (!force && view === "memos" && !working && !$("#dialog").open) await loadMemos();
 }
 function navigate(id) {
+  const changed = id !== view;
   view = id;
   formDirty = false;
   tab = "전체";
   render();
   window.scrollTo(0, 0);
+  if (changed && data.settings.motion !== false && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    $("#page").getAnimations().forEach(animation => animation.cancel());
+    $("#page").animate([{ opacity: 0.65 }, { opacity: 1 }], { duration: 150, easing: "ease-out" });
+  }
   if (id === "advisory") {
     loadAdvice();
     watchAdvice();
@@ -177,9 +188,23 @@ function heading(title, actions = "") {
   return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
 }
 function taskList(rows, reasons = new Map()) {
-  return rows.length
-    ? `<div class="list">${rows.map((t) => `<div class="item"><button class="check ${t.status === "done" ? "done" : ""}" data-act="complete" data-id="${E(t.id)}" aria-label="${t.status === "done" ? "다시 열기" : "완료"}"></button><div class="grow"><strong class="${t.status === "done" ? "done-title" : ""}">${E(t.title)}</strong><small>${E(relativeDate(t.due))}${t.status === "waiting" ? " · 회신 대기" : ""}</small>${reasons.has(t.id) ? `<small class="reason">${E(reasons.get(t.id))}</small>` : ""}</div><button class="iconbtn" data-act="edit" data-id="${E(t.id)}" aria-label="일정 수정">${icon("edit")}</button></div>`).join("")}</div>`
-    : empty("표시할 업무가 없습니다.");
+  if (!rows.length) return empty("표시할 업무가 없습니다.");
+  const day = today();
+  return `<div class="list">${rows.map(t => {
+    const done = t.status === "done";
+    const overdue = !done && t.due && t.due.slice(0, 10) < day;
+    const label = [relativeDate(t.due), overdue && "기한 지남", t.status === "waiting" && "회신 대기"];
+    const state = overdue ? "overdue" : t.status;
+    return `<div class="item task-row" data-task-state="${E(state)}">
+      <button class="check ${done ? "done" : ""}" data-act="complete" data-id="${E(t.id)}" aria-label="${done ? "다시 열기" : "완료"}"></button>
+      <div class="grow">
+        <strong class="${done ? "done-title" : ""}">${E(t.title)}</strong>
+        <small class="task-date">${E(label.filter(Boolean).join(" · "))}</small>
+        ${reasons.has(t.id) ? `<small class="reason">${E(reasons.get(t.id))}</small>` : ""}
+      </div>
+      <button class="iconbtn" data-act="edit" data-id="${E(t.id)}" aria-label="일정 수정">${icon("edit")}</button>
+    </div>`;
+  }).join("")}</div>`;
 }
 function awaitingNotionPage(s) {
   return s === "Notion" && data.notion?.account && !data.notion.has_saved && !data.connections.Notion;
@@ -331,12 +356,15 @@ function settings() {
       s.browser || "edge",
     )}</select></label><label>테마<select name="theme">${opts(
       [
+        ["lounge", "하루 라운지"],
+        ["cobalt", "코발트 포커스"],
+        ["midnight", "미드나이트"],
         ["codex", "Codex 라이트"],
         ["dark", "Codex 다크"],
         ["desk", "하루 데스크"],
       ],
-      s.theme || "codex",
-    )}</select></label></div><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
+      s.theme || "lounge",
+    )}</select></label></div><label class="inline"><input type="checkbox" name="motion" ${s.motion !== false ? "checked" : ""}>탭 전환과 화면 효과 사용</label><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
       [
         ["Codex", "Codex CLI"],
         ["Claude", "Claude API"],
@@ -344,7 +372,7 @@ function settings() {
       s.engine || "Codex",
     )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section>
 <section class="card"><h2>계정과 연동</h2>${accountRows()}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "Codex 로그인" : "Codex 설치")}</div><details class="space"><summary>고급 연동</summary><div class="item"><div class="grow"><strong>Claude 메일 요약</strong><small>${data.connections.Claude ? "키 저장됨" : "선택 사항"}</small></div>${btn("connect", "연결 설정", "secondary", "Claude")}</div></details></section>
-<section class="card stack"><h2>버전·데이터 관리</h2><p>v${E(data.version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 바탕화면의 곰 비서를 누르세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
+<section class="card stack"><h2>버전·데이터 관리</h2><p>${E(data.display_version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">업데이트 빌드 ${E(data.version)}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 바탕화면의 곰 비서를 누르세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
   );
 }
 function feedbackDialog(draft) {
@@ -358,7 +386,7 @@ function feedbackDialog(draft) {
     <button type="submit" class="secondary" value="draft" formnovalidate>PC에 임시 저장</button></div></form>`);
 }
 function feedbackPreview({form: draft, request_id, configured}) {
-  const version = "v" + data.version + (data.update.state === "pilot" ? " 시범판" : "");
+  const version = data.display_version + " · 빌드 " + data.version + (data.update.state === "pilot" ? " 시범판" : "");
   feedbackPrepared = `하루 비서 ${version}\n유형: ${draft.kind}\n제목: ${draft.title}\n\n발생한 상황이나 개선할 점\n${draft.details}`
     + (draft.expected ? "\n\n기대하는 동작\n" + draft.expected : "");
   dialog("VOC 접수 내용 확인", `<div class="stack"><p>${configured
@@ -378,7 +406,8 @@ function opts(pairs, v) {
 }
 function render() {
   if (!data) return;
-  document.documentElement.dataset.theme = data.settings.theme || "codex";
+  document.documentElement.dataset.theme = data.settings.theme || "lounge";
+  document.documentElement.dataset.motion = String(data.settings.motion !== false);
   $("#rail").innerHTML = '<div class="rail-brand"><img src="/haru-face.png" width="34" height="34" alt=""><strong>하루 비서</strong></div>' + Object.entries(pages)
     .map(
       ([k, s]) =>
@@ -386,7 +415,8 @@ function render() {
         `<button title="${s}" aria-label="${s}" aria-current="${k === view ? "page" : "false"}" class="${k === view ? "active" : ""} ${k === "settings" ? "bottom" : ""}" data-act="nav" data-id="${k}">${icon(k)}<span class="nav-label">${s}</span></button>`,
     )
     .join("");
-  $("#local").textContent = "내 PC  ·  v" + data.version;
+  $("#local").textContent = "내 PC  ·  " + data.display_version;
+  $("#page").dataset.view = view;
   $("#page").innerHTML = {
     home: dashboardHome,
     calendar,
@@ -1021,7 +1051,7 @@ document.addEventListener("submit", async (e) => {
     }
     if (formId === "prefs") {
       const browserChanged = d.browser !== (data.settings.browser || "edge");
-      await api("settings", { ...d, file_contents: f.file_contents.checked });
+      await api("settings", { ...d, file_contents: f.file_contents.checked, motion: f.motion.checked });
       formDirty = false;
       if (browserChanged) await api("desktop", {action: "popup", page: "settings"});
       await refresh();

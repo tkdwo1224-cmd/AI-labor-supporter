@@ -99,7 +99,7 @@ class Pet : Form
     NotifyIcon tray = new NotifyIcon();
     readonly Image mascot = Image.FromFile(Path.Combine(Path.GetDirectoryName(Program.Installed), "app", "web", "haru.png"));
     System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
-    string theme = "codex", popupBrowser = "";
+    string theme = "lounge", popupBrowser = "";
     Point dragStart, start;
     bool moved, dragging, first, loginActive;
     int tick = 0;
@@ -207,8 +207,17 @@ class Pet : Form
         var g = e.Graphics;
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
-        var color = theme == "desk" ? Color.FromArgb(237, 223, 202) : Color.FromArgb(233, 237, 241);
-        using (var bg = new SolidBrush(theme == "dark" ? Color.FromArgb(52, 55, 62) : color))
+        Color color;
+        switch (theme)
+        {
+            case "lounge": color = Color.FromArgb(230, 238, 223); break;
+            case "cobalt": color = Color.FromArgb(212, 227, 250); break;
+            case "midnight": color = Color.FromArgb(74, 57, 101); break;
+            case "desk": color = Color.FromArgb(237, 223, 202); break;
+            case "dark": color = Color.FromArgb(52, 55, 62); break;
+            default: color = Color.FromArgb(233, 237, 241); break;
+        }
+        using (var bg = new SolidBrush(color))
             g.FillEllipse(bg, 2, 2, 58, 58);
         g.DrawImage(mascot, 3, 2, 56, 58);
     }

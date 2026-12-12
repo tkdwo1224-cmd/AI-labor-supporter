@@ -43,7 +43,8 @@ function scheduleSummary(compact = false) {
       '<p class="muted">기한이 지났거나 오늘 마감인 업무가 없습니다.</p>'}</section>`;
 }
 function monthCalendar() {
-  const selected = monthSelection || today();
+  const current = today();
+  const selected = monthSelection || current;
   const date = dateAtNoon(selected);
   const first = isoDay(new Date(date.getFullYear(), date.getMonth(), 1, 12));
   const last = new Date(date.getFullYear(), date.getMonth() + 1, 0, 12).getDate();
@@ -57,10 +58,15 @@ function monthCalendar() {
     <div class="calendar-grid" aria-label="${E(label)} 캘린더">
     ${dayNames.map(name => `<span class="calendar-weekday">${name}</span>`).join("")}
     ${days.map(day => {
-      const rows = [...eventsOn(day), ...tasksOn(day)];
-      return `<button type="button" class="calendar-day ${day === today() ? "is-today" : ""} ${day.slice(0,7) !== first.slice(0,7) ? "outside" : ""}" data-act="ws-month-date" data-id="${day}" aria-label="${day}, 일정과 업무 ${rows.length}건" aria-pressed="${day === selected}">
+      const events = eventsOn(day);
+      const tasks = tasksOn(day);
+      const rows = [
+        ...events.map(event => ({title: event.title, kind: "event"})),
+        ...tasks.map(task => ({title: task.title, kind: task.status !== "done" && day < current ? "overdue" : "task"})),
+      ];
+      return `<button type="button" class="calendar-day ${day === current ? "is-today" : ""} ${day.slice(0,7) !== first.slice(0,7) ? "outside" : ""}" data-act="ws-month-date" data-id="${day}" aria-label="${day}, 일정과 업무 ${rows.length}건" aria-pressed="${day === selected}">
         <span>${+day.slice(-2)}${rows.length ? ` <small>${rows.length}건</small>` : ""}</span>
-        ${rows.slice(0, 2).map(r => `<span class="calendar-chip">${E(r.title)}</span>`).join("")}</button>`;
+        ${rows.slice(0, 2).map(r => `<span class="calendar-chip" data-kind="${r.kind}">${E(r.title)}</span>`).join("")}</button>`;
     }).join("")}</div>
     <div class="sectionhead calendar-heading"><h3>${E(date.toLocaleDateString("ko-KR", {month:"long", day:"numeric", weekday:"long"}))}</h3>
     <div class="actions">${wbtn("month-task", "이 날짜에 업무 추가", selected)}
@@ -121,7 +127,7 @@ function inboxOverview() {
     <div class="overview-columns">${providers.map(provider => {
       const rows = recent.filter(r => r.provider === provider);
       const item = r => wrow(r.title, relativeDate(r.updated), btn("item", "열기", "secondary", r.id));
-      return `<section class="card stack"><div class="sectionhead calendar-heading"><h3>${E(provider)}</h3><span class="stat">${rows.length}</span></div>
+      return `<section class="card stack" data-provider="${E(provider)}"><div class="sectionhead calendar-heading"><h3>${E(provider)}</h3><span class="stat">${rows.length}</span></div>
         ${rows.slice(0, 8).map(item).join("") || empty("최근 가져온 자료가 없습니다.")}
         ${rows.length > 8 ? `<details><summary>이전 자료 ${rows.length - 8}건</summary>${rows.slice(8).map(item).join("")}</details>` : ""}</section>`;
     }).join("")}</div>`;

@@ -1,21 +1,26 @@
 """Regression checks for personal data, confirmed writes, and encrypted moves."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
+from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request, urlopen
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 from connections import ServiceError
-from main import App
+from google_workspace import CALENDAR, TOKEN, GoogleRequestError, google_request_error
+from main import App, run
 from portable_crypto import seal, unseal
 
 
@@ -148,6 +153,74 @@ class PersonalWorkspaceTests(unittest.TestCase):
         calendar.task_change({**task, "status": "open"})
         calendar.sync()
         self.assertEqual(len(self.google.events), 2)
+
+    def test_http_calendar_list_sends_a_complete_json_array(self):
+        def fetch(port):
+            request = Request(f"http://127.0.0.1:{port}/api", b'{"op":"calendar.calendars"}',
+                              {"Authorization": "Bearer test-handler-token", "Content-Type": "application/json"})
+            with urlopen(request, timeout=5) as response:
+                raw = response.read()
+                self.assertEqual(int(response.headers["Content-Length"]), len(raw))
+                self.assertEqual(response.status, 200)
+            return json.loads(raw)
+
+        class TestServer(ThreadingHTTPServer):
+            def serve_forever(server):
+                with server, ThreadPoolExecutor(max_workers=1) as executor:
+                    server.timeout = 5
+                    result = executor.submit(fetch, server.server_port)
+                    server.handle_request()
+                    rows = result.result(timeout=6)
+                    self.assertEqual([row["id"] for row in rows], ["primary", "deadlines"])
+
+        args = ["main.py", "--data", str(self.root / "first"),
+                "--ready", str(self.root / "http-ready"), "--no-background"]
+        with (patch("main.App", return_value=self.app), patch("main.ThreadingHTTPServer", TestServer),
+              patch.object(sys, "argv", args), patch.dict("os.environ", {"SUPPORTER_TOKEN": "test-handler-token"})):
+            run()
+
+    def test_calendar_connection_checks_the_service_and_reuses_saved_credentials(self):
+        google = self.app.google
+        self.app.calendar.google = google
+        client = "personal-test.apps.googleusercontent.com"
+        saved = {"client_id": client, "client_secret": "test-local-value",
+                 "refresh_token": "test-saved-token", "sub": "test-user", "email": "test@example.invalid"}
+        self.app.conn.vault.update(workspace_google={"calendar": saved})
+        api_url = CALENDAR + "/users/me/calendarList"
+        denied = google_request_error(api_url, 403, json.dumps({"error": {"details": [
+            {"reason": "SERVICE_DISABLED",
+             "metadata": {"service": "calendar-json.googleapis.com", "consumer": "projects/12345",
+                          "activationUrl": "https://invalid.example/redirect"}}]}}).encode())
+        with patch.object(google, "call", side_effect=denied):
+            status = self.app.dispatch("google.check", {"feature": "calendar"})
+        self.assertEqual(status["state"], "api_disabled")
+        self.assertTrue(status["setup_url"].endswith("calendar-json.googleapis.com?project=12345"))
+        self.assertEqual(google.accounts()["calendar"], saved)
+        with patch.object(google, "exchange", side_effect=google_request_error(TOKEN, 400, b'{"error":"invalid_grant"}')):
+            self.assertEqual(google.check("calendar", self.app.calendar.calendars)["state"], "reauthorize")
+        self.assertEqual(google.accounts()["calendar"], saved)
+        flow = google.start({"feature": "calendar", "use_saved": True})
+        params = parse_qs(urlsplit(flow["url"]).query)
+        self.assertEqual(params["client_id"], [client])
+        self.assertEqual(params["login_hint"], [saved["email"]])
+        self.assertNotIn(saved["client_secret"], flow["url"])
+        self.assertEqual(google.flows[flow["flow"]]["client_secret"], saved["client_secret"])
+        with patch.dict("os.environ", {"SUPPORTER_GOOGLE_CLIENT_ID": "managed-test.apps.googleusercontent.com",
+                                       "SUPPORTER_GOOGLE_CLIENT_SECRET": "test-managed-value"}):
+            self.assertTrue(self.app.state()["google_managed"])
+            managed = google.start({"feature": "calendar", "managed": True})
+            self.assertEqual(parse_qs(urlsplit(managed["url"]).query)["client_id"],
+                             ["managed-test.apps.googleusercontent.com"])
+            self.assertNotIn("test-managed-value", managed["url"])
+        google.tokens["calendar"] = ("expired-early", float("inf"))
+        with (patch.object(google, "exchange", return_value={"access_token":"fresh","expires_in":3600}) as refresh,
+              patch("google_workspace.request", side_effect=[
+                  GoogleRequestError(401, "reauthorize", "invalid access token"),
+                  {"items":[{"id":"primary","accessRole":"owner","primary":True}]}]) as request):
+            result = self.app.dispatch("google.check", {"feature": "calendar"})
+        self.assertEqual(result["calendars"][0]["id"], "primary")
+        self.assertEqual([call.kwargs["token"] for call in request.call_args_list], ["expired-early", "fresh"])
+        refresh.assert_called_once()
 
     def test_personal_memo_pair_offline_edit_and_ciphertext(self):
         first = self.app.memos

@@ -33,7 +33,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 def request(url, *, token=None, method="GET", params=None, body=None,
-            content_type="application/json", headers=None, binary=False, limit=10_000_000):
+            content_type="application/json", headers=None, binary=False, limit=10_000_000, location=False):
     if params:
         url += "?" + urlencode(params)
     if isinstance(body, dict):
@@ -43,6 +43,8 @@ def request(url, *, token=None, method="GET", params=None, body=None,
         headers["Authorization"] = "Bearer " + token
     try:
         with build_opener(NoRedirect()).open(Request(url, body, headers, method=method), timeout=15) as resp:
+            if location:
+                return resp.headers.get("Location", "")
             result = resp.read(limit + 1)
     except HTTPError as exc:
         raise ServiceError(exc.code) from None

@@ -24,6 +24,11 @@ $null=New-Item -ItemType Directory -Path $cache -Force
 if(!$RuntimeZip){$RuntimeZip=Join-Path $cache 'python-3.14.10-embed-amd64.zip'}
 if(!(Test-Path -LiteralPath $RuntimeZip)){Invoke-WebRequest 'https://www.python.org/ftp/python/3.14.10/python-3.14.10-embed-amd64.zip' -UseBasicParsing -OutFile $RuntimeZip}
 if((Get-FileHash -LiteralPath $RuntimeZip).Hash -ne '90905E64A840557D8C1BC4F5B74DB3D7EE85E3FFB217611CAC1C7813ACEA4159'){throw 'CPython archive digest mismatch'}
+$pdfWheel=Join-Path $cache 'pypdf-6.13.3-py3-none-any.whl'
+if(!(Test-Path -LiteralPath $pdfWheel)){
+  Invoke-WebRequest 'https://files.pythonhosted.org/packages/94/56/2967e621598987905fb8cdfadd8f8de6b5c68c9351f0523c4df8409f28f1/pypdf-6.13.3-py3-none-any.whl' -UseBasicParsing -OutFile $pdfWheel
+}
+if((Get-FileHash -LiteralPath $pdfWheel).Hash -ne 'C6E3F86AFB625791510B02AD5480E94B63970BB957DF75D44657C282ECC52224'){throw 'pypdf wheel digest mismatch'}
 $tmp=Join-Path $cache ('stage-'+[guid]::NewGuid().ToString('N'))
 $runtime=Join-Path $tmp 'payload/runtime'
 $target=Join-Path $tmp 'payload/app'
@@ -34,6 +39,7 @@ try {
   $utf8=New-Object Text.UTF8Encoding($false)
   [IO.File]::WriteAllText((Join-Path $runtime 'python314._pth'),"python314.zip"+[Environment]::NewLine+"."+[Environment]::NewLine+"../app"+[Environment]::NewLine,$utf8)
   Get-ChildItem -LiteralPath (Join-Path $repo 'app') -File -Filter '*.py' | Copy-Item -Destination $target
+  [IO.Compression.ZipFile]::ExtractToDirectory($pdfWheel,$target)
   Copy-Item -LiteralPath (Join-Path $repo 'app/web') -Destination $target -Recurse
   Copy-Item -LiteralPath (Join-Path $repo 'VERSION'),(Join-Path $repo 'release-public.json') -Destination $target
   if($FeedbackReceiverUrl){

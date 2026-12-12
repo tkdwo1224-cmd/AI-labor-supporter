@@ -1,4 +1,5 @@
 import argparse
+import base64
 from contextlib import closing
 from datetime import datetime, timedelta
 import hmac
@@ -18,6 +19,7 @@ import ai
 from dashboard import Dashboard
 from advisory import Advisory, CATEGORIES, TERMS
 from advisory_archive import AdvisoryArchive
+from advisory_research import TOPICS
 from chat_help import help_reply
 from connections import Connections, protect
 from feedback import Feedback
@@ -48,7 +50,7 @@ def backup_contents(db):
               for table in ("tasks", "messages", "memos", "inbox", "tools")}
     unreadable = {}
     for table in ("advisory_cases", "advisory_examples", "advisory_guidance",
-                  "advisory_profiles", "advisory_archive_config"):
+                  "advisory_profiles", "advisory_archive_config", "advisory_documents"):
         skipped = []
         counts[table] = 0
         if table in names:
@@ -64,6 +66,11 @@ def backup_contents(db):
         unreadable[table] = skipped
     counts["unreadable"] = sum(len(ids) for ids in unreadable.values())
     return counts, unreadable
+
+
+def archive_file_response(value):
+    name, raw, mime = value
+    return {"filename": name, "content": base64.b64encode(raw).decode(), "mime": mime}
 
 
 class App:
@@ -477,12 +484,41 @@ class App:
             with self.lock:
                 self.busy -= 1
 
+    def archive_drive_import(self, d):
+        if d.get("confirmed") is not True:
+            raise ValueError("가져올 Drive 파일을 확인해 주세요.")
+        name, raw = self.drive.archive_download(d)
+        return self.archive.save_document(name, raw, drive_id=d["id"])
+
+    def archive_drive_upload(self, d):
+        if d.get("confirmed") is not True:
+            raise ValueError("선택한 Google Drive에 파일을 저장할지 확인해 주세요.")
+        if d.get("format") == "original":
+            name, raw, _ = self.archive.original(d.get("id"))
+        elif d.get("format") == "markdown" and d.get("id"):
+            name, raw, _ = self.archive.markdown({"id": d["id"]})
+            name = "하루비서-자문-" + d["id"][-10:] + ".md"
+        else:
+            raise ValueError("업로드할 자문과 형식을 선택해 주세요.")
+        return self.drive.archive_upload(name, raw)
+
     def advisory_request(self, op, d):
         workflow = self.advisory
         if op == "advisory.list":
             return {**workflow.list(), "categories": CATEGORIES, "terms": TERMS}
         if op == "advisory.get":
             return workflow.view(workflow.get(d["id"]))
+        if op == "advisory.related":
+            case = workflow.get(d["id"])
+            topic_map = TOPICS[case["category"]]
+            topics = (case.get("intake") or {}).get("topics") or list(topic_map)
+            phrases = [topic_map[code][1] for code in topics if code in topic_map]
+            terms = list(dict.fromkeys(term for phrase in phrases for term in phrase.split() if len(term) >= 2))
+            query = " ".join(terms)
+            if d.get("drive") is True:
+                return {"query": query, **self.drive.query({"archive": True, "query": query})}
+            local = self.archive.find({"query": query})["records"]
+            return {"query": query, "records": [row for row in local if row["id"] != case["id"]][:8]}
         if op == "advisory.configure":
             return workflow.configure(d.get("oc"))
         if op == "advisory.browser":
@@ -593,7 +629,15 @@ class App:
             "archive.define": lambda: self.archive.define(d),
             "archive.export": lambda: self.archive.export(d),
             "archive.chunk": lambda: self.archive.import_chunk(d),
+            "archive.chunk.cancel": lambda: self.archive.cancel_chunk(d.get("token")),
             "archive.import": lambda: self.archive.import_data(d),
+            "archive.document.import": lambda: self.archive.document_import(d),
+            "archive.document.text": lambda: self.archive.document_text(d),
+            "archive.document.original": lambda: archive_file_response(self.archive.original(d.get("id"))),
+            "archive.markdown": lambda: archive_file_response(self.archive.markdown(d)),
+            "archive.drive.search": lambda: self.drive.query({**d, "archive": True}),
+            "archive.drive.import": lambda: self.archive_drive_import(d),
+            "archive.drive.upload": lambda: self.archive_drive_upload(d),
         }
         if op in personal:
             return personal[op]()
@@ -937,6 +981,7 @@ def run():
                 "/advisory-library.js": "advisory-library.js",
                 "/dashboard.js": "dashboard.js",
                 "/personal.js": "personal.js",
+                "/overview.js": "overview.js",
                 "/haru-digest.gs": "haru-digest.gs",
                 "/haru-digest-manifest.json": "haru-digest-manifest.json",
                 "/haru.png": "haru.png",

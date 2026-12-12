@@ -40,6 +40,8 @@ let adviceIndex,
   adviceForm = {};
 let adviceTimer = 0;
 let selectedRead;
+let relatedAdvice;
+let quickQuestion = "";
 const adbtn = (act, text, cls = "secondary", id = "") =>
   btn("adv-" + act, text, cls, id);
 const adlink = (text, url) =>
@@ -172,8 +174,17 @@ function advicePage() {
   if (adviceCase) return title + adviceDetail();
   return (
     title +
-    `<div class="stack"><section class="card stack">
-    <h2>자료 연결</h2>
+    `<div class="stack"><form id="advisor-quick" data-new="true" class="card stack">
+    <input type="hidden" name="workflow" value="1">
+    <h2>무엇을 자문받고 싶으세요?</h2>
+    ${adarea("질의 · 한 줄 질문부터 긴 사실관계까지", "question", 4500, quickQuestion, true, 6)}
+    <div class="pair">${adselect("분야", "category", Object.entries(adviceIndex.categories), "")}
+    ${adfield("사안 발생일 · 선택", "event_date", 10, "", false, "date")}</div>
+    <details><summary>자문처와 가릴 이름 추가</summary><div class="stack space">
+    ${adfield("자문처 · 이 PC에만 저장", "client", 100)}
+    ${adarea("저장 전에 가릴 이름 · 한 줄에 하나", "redact_terms", 1000, "", false, 2)}</div></details>
+    <div class="actions">${adsubmit("질의 접수")}</div></form>
+    <details class="card stack"><summary>자료 연결과 작성 기준</summary>
     <div class="item"><div class="grow"><strong>국가법령정보센터</strong>
     <small>${adviceIndex.law_configured ? "이 PC에서 공식 검색을 설정했습니다." : "이 PC의 법제처 OC를 설정하거나 공식 원문을 직접 등록할 수 있습니다."}</small></div>
     ${adbtn("settings", "법제처 연결 설정")}</div>
@@ -181,7 +192,7 @@ function advicePage() {
     <p id="research-status" class="muted small" role="status"></p>
     <details><summary>엘박스 직접 열기</summary>${adlink("엘박스 ↗", officialLinks[3][2])}</details>
     <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div><div class="actions">${btn("nav", "자문 보관함", "secondary", "archive")}${adbtn("example", "기존 자문 추가")}${adbtn("library", "일괄 등록")}${adbtn("guidance", "작성 기준 관리")}</div></div>
-    </section>
+    </details>
     <section class="card stack"><h2>자문 기록</h2>${
       adviceIndex.cases.length
         ? adviceIndex.cases
@@ -208,7 +219,7 @@ function adviceDetail() {
       ${c.gaps ? `<strong>추가로 확인할 사실</strong><p>${E(c.gaps)}</p>` : ""}</div>
     </section>
     ${c.workflow ? intakeSection(c) : ""}
-    ${advisoryActive(c.status) ? `<p class="note" role="status">${E(advisorySteps[c.stage] || "자문 처리")} 중입니다.</p>` : adviceEvidence() + adviceDraft()}
+    ${advisoryActive(c.status) ? `<p class="note" role="status">${E(advisorySteps[c.stage] || "자문 처리")} 중입니다.</p>` : adviceEvidence() + relatedAdvicePanel(c) + adviceDraft()}
     </div>`;
 }
 function intakeSection(c) {
@@ -221,6 +232,37 @@ function intakeSection(c) {
     ${list("그 밖의 확인 사항", analysis?.follow_up)}
     ${!advisoryActive(c.status) && c.status !== "approved" && (!analysis || c.status === "interrupted") ? adbtn("intake", "1차 전송 미리보기", "primary") : ""}
     </section>`;
+}
+function relatedAdvicePanel(c) {
+  const state = relatedAdvice?.id === c.id ? relatedAdvice : {};
+  return `<section class="card stack"><h2>연관 기존 자문</h2>
+    <div><h3>이 PC의 자문 보관함</h3>
+    ${state.records ? state.records.map(row => wrow(row.question.slice(0, 150),
+      [row.client, row.answered_on, archiveStatus(row.status)].filter(Boolean).join(" · "),
+      wbtn("archive-read", "열기", row.id))).join("") || empty("일치하는 기존 자문을 찾지 못했습니다.") : ""}
+    ${state.error ? `<p class="err" role="alert">${E(state.error)}</p>` : ""}
+    ${adbtn("related-local", "보관함에서 찾기")}</div>
+    <div><h3>Google Drive</h3>
+    <p class="muted">질의의 고객 정보는 보내지 않고 정해진 법률 용어로 검색합니다.</p>
+    ${data.google?.drive ? adbtn("related-drive", "Drive에서 연관 문서 찾기") : wbtn("connect", "Drive 연결", "drive")}
+    ${state.drive ? archiveDriveRows(state.drive, true) : ""}</div></section>`;
+}
+async function loadRelatedAdvice(drive = false) {
+  const id = adviceCase.id;
+  const revision = adviceCase.revision;
+  const state = relatedAdvice?.id === id ? relatedAdvice : {id};
+  try {
+    const result = await api("advisory.related", {id, drive});
+    if (drive) state.drive = result;
+    else state.records = result.records;
+    delete state.error;
+  } catch (err) {
+    state.error = err.message;
+  }
+  if (view === "advisory" && adviceCase?.id === id && adviceCase.revision === revision) {
+    relatedAdvice = state;
+    render();
+  }
 }
 function transferPreview(payload) {
   const fields = payload.fields || {};
@@ -247,7 +289,7 @@ function adviceEvidence() {
     )
     .join("");
   return `<section class="card stack">
-    <div class="actions"><h2 class="grow">법률 근거</h2>${adbtn("manual", "공식 원문 직접 등록")}${adbtn("counter", "반대 근거 확인 기록")}</div>
+    <div class="actions"><h2 class="grow">관련 법령·행정해석·판례</h2>${adbtn("manual", "공식 원문 직접 등록")}${adbtn("counter", "반대 근거 확인 기록")}</div>
     <form id="advisor-search" class="stack">
       <div class="pair">${adselect("자료 유형", "target", legalTypes, adviceForm.target)}
         ${adselect("검색 목적", "purpose", adroles, adviceForm.purpose)}</div>
@@ -261,8 +303,14 @@ function adviceEvidence() {
     ${researchLinks()}
     <p id="ad-read-status" class="muted small" role="status"></p>
     ${c.research_message ? `<p class="note">${E(c.research_message)}</p>` : ""}
-    ${c.candidates?.length ? `<details open><summary>자동 검색 후보 ${c.candidates.length}건</summary>${c.candidates.map((x,i) => `<div class="item"><div class="grow"><strong>${E(x.title)}</strong><small>${E([legalTypes.find(([key]) => key === x.target)?.[1] || x.document_type, x.reference_number, x.effective_date || x.issued_date, x.purposes?.includes("counter") ? "반대 근거 검색에서 발견" : ""].filter(Boolean).join(" · "))}</small></div>
-    ${adbtn("fetch","선택한 본문 조회","secondary","auto:"+i)}${adbtn("manual-result","전용 창에서 확인","secondary","auto:"+i)}</div>`).join("")}</details>` : ""}
+    ${c.candidates?.length ? legalTypes.map(([target, title]) => {
+      const candidates = c.candidates.map((row, i) => ({...row, i})).filter(row => row.target === target);
+      return candidates.length ? `<details open><summary>${E(title)} ${candidates.length}건</summary>${candidates.map(x =>
+        wrow(x.title, [x.reference_number, x.effective_date || x.issued_date,
+          x.purposes?.includes("counter") ? "반대 근거 후보" : ""].filter(Boolean).join(" · "),
+          adbtn("fetch", "본문 조회", "secondary", "auto:" + x.i) +
+          adbtn("manual-result", "전용 창에서 확인", "secondary", "auto:" + x.i))).join("")}</details>` : "";
+    }).join("") : ""}
     ${c.workflow && c.status !== "approved" && c.searches.some(r => r.purpose === "counter" && r.result_count > 0 && !r.confirmed) ? adbtn("research-confirm", "반대 근거 조회 결과 확인") : ""}
     ${adviceSearchError ? `<p role="alert" class="err">${E(adviceSearchError)}</p>` : ""}
     ${adviceRows
@@ -385,6 +433,7 @@ function sourceForm(row, { manual = !row, message = "" } = {}) {
 }
 
 async function adviceAction(action, id) {
+  if (action === "related-local" || action === "related-drive") return loadRelatedAdvice(action === "related-drive");
   const form = $("#advisor-search");
   if (action === "lbox-bridge")
     return dialog("엘박스에서 찾은 판례 등록", `<form id="advisor-lbox_case" class="stack">
@@ -405,7 +454,8 @@ async function adviceAction(action, id) {
     clearAdviceSearch();
     adviceCase = next;
     render();
-    return watchAdvice();
+    watchAdvice();
+    if (!advisoryActive(next.status)) return loadRelatedAdvice();
   }
   if (action === "new" || action === "change")
     return caseForm(action === "change" ? adviceCase : {});
@@ -662,7 +712,8 @@ async function submitAdvice(form, data) {
     toast("공식 판례를 찾았습니다. 본문을 열어 발췌를 등록하세요.");
     return;
   }
-  const operation = form.id.slice("advisor-".length);
+  const quick = form.id === "advisor-quick";
+  const operation = quick ? "save" : form.id.slice("advisor-".length);
   const c = adviceCase;
   for (const name of [
     "allow_ai",
@@ -727,10 +778,15 @@ async function submitAdvice(form, data) {
       operation,
     )
   ) {
-    if (operation === "save") clearAdviceSearch();
+    if (operation === "save") {
+      clearAdviceSearch();
+      relatedAdvice = undefined;
+    }
+    if (quick) quickQuestion = "";
     adviceCase = result;
   }
   closeDialog();
   await loadAdvice();
   watchAdvice();
+  if (operation === "save" && view === "advisory" && adviceCase?.id === result.id) await loadRelatedAdvice();
 }

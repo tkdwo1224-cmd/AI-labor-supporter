@@ -1,17 +1,19 @@
 """Search Google-indexed content and draft new documents from approved excerpts."""
 
 import base64
+import hashlib
 import json
 import re
 import secrets
 import threading
 import time
 from pathlib import PurePath
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import ai
 from advisory import redact
 from advisory_documents import MAX_FILE, file_text, word_document
+from archive_documents import MAX_ORIGINAL, MIME, NATIVE, filename, format_of
 from google_workspace import DRIVE, UPLOAD, file_id, multipart
 
 
@@ -39,15 +41,20 @@ class PersonalDrive:
 
     def query(self, d):
         query = str(d.get("query", "")).strip()
-        if not 1 <= len(query) <= 140:
+        archive_mode = d.get("archive") is True
+        if len(query) > 140 or (not query and not archive_mode):
             raise ValueError("검색할 단어를 1~140자로 입력해 주세요.")
         identity = self.google.identity("drive")
         tokens = re.findall(r"[^\s,;:/]+", query)[:6]
-        if not tokens:
+        if query and not tokens:
             raise ValueError("문서 이름이나 본문에 있을 검색어를 입력해 주세요.")
         terms = [search_term(token) for token in dict.fromkeys(tokens)]
         expressions = ["name contains '" + s + "' or fullText contains '" + s + "'" for s in terms]
-        q = "trashed = false and (" + " or ".join(expressions) + ")"
+        q = "trashed = false"
+        if expressions:
+            q += " and (" + " or ".join(expressions) + ")"
+        if archive_mode:
+            q += " and mimeType != '" + FOLDER + "'"
         params = {"q": q, "fields": "nextPageToken,incompleteSearch,files(" + FILE_FIELDS + ")",
                   "pageSize": 100, "corpora": "allDrives", "supportsAllDrives": "true",
                   "includeItemsFromAllDrives": "true", "orderBy": "modifiedTime desc"}
@@ -56,7 +63,8 @@ class PersonalDrive:
         for _ in range(4):
             result = self.google.call("drive", DRIVE + "/files", identity=identity, params=params)
             incomplete |= bool(result.get("incompleteSearch"))
-            rows.update((row["id"], row) for row in result.get("files", []) if self.allowed(row))
+            rows.update((row["id"], row) for row in result.get("files", [])
+                        if (self.archive_allowed(row) if archive_mode else self.allowed(row)))
             if not result.get("nextPageToken"):
                 break
             params["pageToken"] = result["nextPageToken"]
@@ -68,7 +76,7 @@ class PersonalDrive:
         rows = sorted(rows.values(), key=relevance, reverse=True)[:30]
         # Resolve only parent names for the displayed candidates; permission may hide a parent.
         names = {}
-        for row in rows[:12]:
+        for row in ([] if archive_mode else rows[:12]):
             if not row.get("parents"):
                 continue
             parent = row["parents"][0]
@@ -78,8 +86,67 @@ class PersonalDrive:
                 except ValueError:
                     names[parent] = ""
         return {"files": [{**row, "location": names.get((row.get("parents") or [""])[0]) or
-                            ("공유 드라이브" if row.get("driveId") else "내 Drive 또는 공유 항목")}
+                            ("공유 드라이브" if row.get("driveId") else "내 Drive 또는 공유 항목"),
+                            "native": row.get("mimeType") in NATIVE}
                            for row in rows], "incomplete": incomplete}
+
+    @staticmethod
+    def archive_allowed(row):
+        return row.get("mimeType") in NATIVE or PurePath(row.get("name", "")).suffix.lower() in MIME
+
+    def archive_download(self, d):
+        ident = file_id(d.get("id"))
+        identity = self.google.identity("drive")
+        row = self.meta(identity, ident)
+        if not self.archive_allowed(row) or row.get("capabilities", {}).get("canDownload") is False:
+            raise ValueError("선택한 파일의 형식 또는 다운로드 권한을 확인해 주세요.")
+        url = DRIVE + "/files/" + quote(ident, safe="")
+        if row.get("mimeType") in NATIVE:
+            extension = ".pdf" if d.get("pdf") is True else NATIVE[row["mimeType"]]
+            name = filename(row["name"][:190] + extension)
+            raw = self.google.call("drive", url + "/export", identity=identity,
+                                   params={"mimeType": MIME[extension]}, binary=True, limit=MAX_ORIGINAL)
+        else:
+            name = filename(row["name"])
+            raw = self.google.call("drive", url, identity=identity,
+                                   params={"alt": "media", "supportsAllDrives": "true"}, binary=True, limit=MAX_ORIGINAL)
+        return name, raw
+
+    def archive_upload(self, name, raw):
+        if not 0 < len(raw) <= MAX_ORIGINAL:
+            raise ValueError("16 MB 이하의 파일을 선택해 주세요.")
+        mime = format_of(name)
+        identity = self.google.identity("drive_write")
+        digest = hashlib.sha256(name.encode() + b"\0" + raw).hexdigest()
+        params = {"q": "trashed=false and appProperties has { key='haruArchive' and value='" + digest + "' }",
+                  "fields": "files(id)", "pageSize": 1}
+        with self.lock:
+            files = self.google.call("drive_write", DRIVE + "/files", identity=identity, params=params).get("files", [])
+            if files:
+                ident = files[0]["id"]
+            else:
+                folder = self.output_folder(identity, "advisory")
+                metadata = {"name": name, "parents": [folder], "appProperties": {"haruArchive": digest}}
+                result = self.upload_archive_file(identity, metadata, raw, mime)
+                ident = result["id"]
+        return {"id": ident, "url": "https://drive.google.com/open?id=" + file_id(ident), "filename": name}
+
+    def upload_archive_file(self, identity, metadata, raw, mime):
+        url = UPLOAD + "/files"
+        if len(raw) <= 5_000_000:
+            body, content_type = multipart(metadata, raw, mime)
+            return self.google.call("drive_write", url, method="POST", identity=identity,
+                                    params={"uploadType": "multipart", "fields": "id"}, body=body, content_type=content_type)
+        session = self.google.call("drive_write", url, method="POST", identity=identity,
+                                   params={"uploadType": "resumable", "fields": "id"}, body=metadata,
+                                   headers={"X-Upload-Content-Type": mime, "X-Upload-Content-Length": str(len(raw))},
+                                   location=True)
+        target = urlsplit(session)
+        if (target.scheme != "https" or target.netloc != "www.googleapis.com"
+                or target.path != "/upload/drive/v3/files" or not target.query or target.fragment):
+            raise ValueError("Drive 업로드 세션 주소를 확인할 수 없습니다.")
+        return self.google.call("drive_write", session, method="PUT", identity=identity, body=raw, content_type=mime,
+                                headers={"Content-Range": f"bytes 0-{len(raw)-1}/{len(raw)}"})
 
     def meta(self, identity, ident):
         return self.google.call("drive", DRIVE + "/files/" + quote(file_id(ident), safe=""),
@@ -203,14 +270,14 @@ class PersonalDrive:
             draft["id"] = result["id"]
         return {"id": result["id"]}
 
-    def output_folder(self, identity):
+    def output_folder(self, identity, kind="generated"):
         url = DRIVE + "/files"
         result = self.google.call("drive_write", url, identity=identity, params={
-            "q": "trashed=false and mimeType='" + FOLDER + "' and appProperties has { key='haruType' and value='generated' }",
+            "q": "trashed=false and mimeType='" + FOLDER + "' and appProperties has { key='haruType' and value='" + kind + "' }",
             "fields": "files(id)", "pageSize": 10})
         if result.get("files"):
             return result["files"][0]["id"]
         return self.google.call("drive_write", url, method="POST", identity=identity,
-                                body={"name": "하루 비서 생성 파일", "mimeType": FOLDER,
-                                      "appProperties": {"haruType": "generated"}},
+                                body={"name": "하루 비서 자문" if kind == "advisory" else "하루 비서 생성 파일", "mimeType": FOLDER,
+                                      "appProperties": {"haruType": kind}},
                                 params={"fields": "id"})["id"]

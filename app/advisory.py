@@ -320,6 +320,9 @@ class Advisory:
         codes = result.get("topics")
         if not isinstance(codes, list):
             codes = []
+        intake["topics"] = list(dict.fromkeys(
+            code for code in codes if isinstance(code, str) and code in TOPICS[case["category"]]
+        ))[:2]
         previous = case["status"]
         case.update(status="researching", stage="research", intake=intake)
         case = self._write(case, previous)

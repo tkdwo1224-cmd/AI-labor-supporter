@@ -67,7 +67,7 @@ function workspaceConnect(feature) {
     wfield("클라이언트 보안 비밀", "client_secret", "", "password", 'autocomplete="off"') + wsubmit("Google 권한 연결 시작") + '</form>');
 }
 
-function googleCalendarSection() {
+function googleCalendarSection(showEvents = true) {
   const info = data.calendar || {};
   const connected = data.google?.calendar;
   const events = (info.events || []).filter(r => r.start.slice(0, 10) >= today()).slice(0, 40);
@@ -78,9 +78,9 @@ function googleCalendarSection() {
     (info.configured ? wbtn("new-meeting", "회의 등록", "", "primary") + wbtn("calendar-sync", "새로고침") + wbtn("digest", "Gmail 일일 요약") : "") + '</div>' +
     ((info.changes || []).length ? '<details open><summary>등록 대기 또는 실패 ' + info.changes.length + '건</summary><ul>' +
       info.changes.map(r => '<li>' + E(r.problem || "등록 대기 중") + '</li>').join("") + '</ul></details>' : "") +
-    events.map(r => wrow(r.title, r.start.replace("T", " ") + (r.all_day ? " · 종일" : " ~ " + r.end.replace("T", " ")),
+    (showEvents ? events : []).map(r => wrow(r.title, r.start.replace("T", " ") + (r.all_day ? " · 종일" : " ~ " + r.end.replace("T", " ")),
       r.editable ? wbtn("event-edit", "수정", r.id) + wbtn("event-delete", "삭제", r.id) : "")).join("") +
-    (info.configured && !events.length ? empty("표시할 Google 일정이 없습니다.") : "") + '</section>';
+    (showEvents && info.configured && !events.length ? empty("표시할 Google 일정이 없습니다.") : "") + '</section>';
 }
 
 function calendarProposal(items, requestId = crypto.randomUUID()) {
@@ -174,7 +174,10 @@ function showDriveDraft(row) {
 }
 
 const archiveStatuses = [["", "전체 상태"], ["approved", "승인본"], ["collecting", "접수"],
-  ["reviewed", "승인 대기"], ["edited", "재검수 필요"], ["blocked", "보류"], ["reference", "기존 참고 자문"]];
+  ["reviewed", "승인 대기"], ["edited", "재검수 필요"], ["blocked", "보류"], ["reference", "기존 참고 자문"], ["document", "등록 파일"]];
+const archiveExtensions = ".docx,.hwp,.hwpx,.pdf,.md,.markdown,.txt,.ppt,.pptx,.xlsx";
+let archiveDriveResult;
+let archiveDriveQuery = "";
 function archiveStatus(key) {
   return archiveStatuses.find(row => row[0] === key)?.[1] || advisoryStatuses[key] || key;
 }
@@ -188,8 +191,12 @@ function archivePage() {
   const f = archiveFilters;
   return heading("자문 보관함", '<div class="actions">' + wbtn("archive-fields", "내 분류 설정") +
     wbtn("archive-transfer", "암호화 이동") + '</div>') +
+    '<div class="actions space">' + wbtn("archive-add-files", "파일·Markdown 가져오기") +
+    wbtn("archive-drive", "Google Drive에서 가져오기") +
+    (v.total ? wbtn("archive-markdown", "검색 결과 Markdown 내보내기") : "") + '</div>' +
     '<form id="ws-archive-find" class="stack card">' +
-    wfield("질의·답변·쟁점 검색", "query", f.query, "search") +
+    wfield("키워드 또는 문장으로 검색", "query", f.query, "search",
+      'maxlength="500" placeholder="질의, 답변, 등록 파일 본문"') +
     '<div class="pair">' + wselect("자문처", "client", [["", "전체 자문처"], ...v.clients.map(c => [c, c])], f.client || "") +
     wselect("상태", "status", archiveStatuses, f.status || "") + '</div><div class="pair">' +
     wselect("기간 기준", "date_kind", [["inquiry", "문의일"], ["event", "발생일"], ["answer", "답변일"]], f.date_kind || "inquiry") +
@@ -201,6 +208,7 @@ function archivePage() {
     '<div class="sectionhead"><h2>자문 기록</h2><span class="stat">' + (v.total || 0) + '</span></div>' +
     v.records.map(r => wrow(r.question.slice(0, 150), [r.client, r.inquiry_on, r.answered_on, archiveStatus(r.status),
       r.matched.join(", ")].filter(Boolean).join(" · "), wbtn("archive-read", "열기", r.id))).join("") +
+    (v.total > v.records.length ? '<p class="muted">상위 ' + v.records.length + '건을 표시합니다. Markdown에는 검색 조건에 맞는 모든 기록을 담습니다.</p>' : "") +
     (!v.records.length ? empty("해당 조건에 맞는 자문이 없습니다.") : "");
 }
 function relationGraph(row) {
@@ -226,6 +234,15 @@ function archiveDetail(row) {
     '</p><div class="actions">' + wbtn("archive-profile", "자문처·날짜·분류 수정", row.id) +
     wbtn("archive-note", "후속 질의·답변 추가", row.id) +
     (row.kind === "case" ? wbtn("archive-case", "노무자문에서 열기", row.id) : "") + '</div>' +
+    '<div class="actions">' + wbtn("archive-markdown", "Markdown 내보내기", row.id) +
+    (row.filename?.toLowerCase().endsWith(".pdf") ? wbtn("archive-original", "PDF 다운로드", row.id) :
+      row.answer ? wbtn("archive-print", "PDF로 인쇄", row.id) : "") +
+    (row.filename && !row.filename.toLowerCase().endsWith(".pdf") ? wbtn("archive-original", "원본 다운로드", row.id) : "") +
+    wbtn("archive-upload", "Drive에 저장", row.id) + '</div>' +
+    (row.filename ? '<p class="muted">' + E(row.extraction || row.filename) + '</p>' : "") +
+    (row.filename ? wbtn("archive-body", row.answer ? "검색용 본문 수정" : "검색용 본문 추가", row.id) : "") +
+    (row.drive_id && /^[\w-]{1,180}$/.test(row.drive_id) ?
+      '<a href="https://drive.google.com/open?id=' + E(row.drive_id) + '" target="_blank" rel="noreferrer">Drive 원본 열기 ↗</a>' : "") +
     (row.answer ? '<p class="note">' + E(row.answer) + '</p>' : "") +
     (row.properties ? '<p>' + E(row.fields.filter(f => row.properties[f.id]?.length).map(f =>
       f.name + " " + row.properties[f.id]).join(" · ")) + '</p>' : "") +
@@ -235,6 +252,57 @@ function archiveDetail(row) {
     (row.notes.length ? '<details><summary>후속 질의·답변 ' + row.notes.length + '건</summary>' +
       row.notes.map(n => '<p class="note">' + E(n.at + "\n" + n.question + "\n" + n.answer) + '</p>').join("") + '</details>' : "") +
     '<details open><summary>연결된 자문</summary>' + relationGraph(row) + '</details></div>');
+}
+function archiveDriveRows(result, related = false) {
+  return (related && result.query ? '<p class="muted">검색어 · ' + E(result.query) + '</p>' : "") +
+    (result.incomplete ? '<p class="muted">Drive 검색 일부만 완료됐습니다. 필요한 문서는 검색어를 좁혀 다시 찾으세요.</p>' : "") +
+    (result.files.length ? result.files.map(file => {
+      if (!/^[\w-]{1,180}$/.test(file.id)) return "";
+      const link = '<a href="https://drive.google.com/open?id=' + E(file.id) + '" target="_blank" rel="noreferrer">원본 열기 ↗</a>';
+      const enabled = file.capabilities?.canDownload !== false;
+      return wrow(file.name, [file.location, relativeDate(file.modifiedTime)].filter(Boolean).join(" · "),
+        link + (enabled ? wbtn("archive-drive-copy", "가져오기", file.id) +
+        (file.native ? wbtn("archive-drive-pdf", "PDF로 가져오기", file.id) : "") : '<small>다운로드 권한 필요</small>'));
+    }).join("") : empty("검색 조건에 맞는 Drive 문서가 없습니다."));
+}
+function archiveDriveDialog() {
+  if (!data.google?.drive) return workspaceConnect("drive");
+  return dialog("Drive 자문 파일 찾기", '<form id="ws-archive-drive-search" class="stack">' +
+    wfield("파일 이름 또는 키워드 · 비우면 최근 파일", "query", archiveDriveQuery, "search", 'maxlength="140"') +
+    '<div class="actions">' + wsubmit("Drive에서 검색") + '</div></form>' +
+    '<div class="stack space">' + (archiveDriveResult ? archiveDriveRows(archiveDriveResult) : "") + '</div>');
+}
+async function archiveImportFiles(files) {
+  const created = [];
+  for (const file of files) {
+    let token;
+    try {
+      for (let offset = 0; offset < file.size; offset += 950000) {
+        const content = await advisoryFileContent(file.slice(offset, offset + 950000));
+        token = (await api("archive.chunk", {token, offset, content})).token;
+      }
+      created.push(await api("archive.document.import", {token, filename:file.name, confirmed:true}));
+    } catch (err) {
+      if (token) await api("archive.chunk.cancel", {token}).catch(() => {});
+      if (created.length) await loadArchive(archiveFilters);
+      throw Error(file.name + " · " + err.message + (created.length ? " · 앞서 처리한 " + created.length + "개 파일은 보관함에서 확인할 수 있습니다." : ""));
+    }
+  }
+  closeDialog();
+  await loadArchive({});
+  toast("파일 " + created.filter(row => row.created).length + "건 등록 · 기존 파일 " +
+    created.filter(row => !row.created).length + "건 확인");
+  if (created.length === 1) archiveDetail(await api("archive.get", {id:created[0].id}));
+}
+function printArchiveRecord(row) {
+  const article = document.createElement("article");
+  article.id = "haru-archive-print";
+  article.innerHTML = '<h1>' + E(row.question) + '</h1><p>' +
+    E([row.client, row.answered_on, archiveStatus(row.status)].filter(Boolean).join(" · ")) +
+    '</p><div>' + E(row.answer) + '</div>';
+  document.body.append(article);
+  window.addEventListener("afterprint", () => article.remove(), {once:true});
+  window.print();
 }
 function archiveProfile(row, available) {
   dialog("자문 분류 수정", '<form id="ws-archive-profile" class="stack"><input type="hidden" name="id" value="' + E(row.id) + '">' +
@@ -262,6 +330,11 @@ function archiveFieldEditor(field = null) {
 
 async function workspaceAction(action, id) {
   switch (action) {
+    case "month-step":
+    case "month-date":
+    case "month-today": return changeMonth(action, id);
+    case "month-task": return taskDialog({due: id});
+    case "month-meeting": return calendarProposal([{kind:"meeting", start:id}]);
     case "connect": return workspaceConnect(id);
     case "disconnect":
       return dialog("연결 해제 확인", '<p>' + E(workspaceFeatures[id]) +
@@ -343,6 +416,46 @@ async function workspaceAction(action, id) {
         encodeURIComponent(file.id) + '" target="_blank" rel="noreferrer">생성한 파일 열기 ↗</a>');
     }
     case "archive-read": return archiveDetail(await api("archive.get", {id}));
+    case "archive-add-files":
+      return dialog("자문 파일 가져오기", '<form id="ws-archive-add-files" class="stack">' +
+        '<label>보관할 파일<input type="file" name="files" multiple required accept="' + archiveExtensions + '"></label>' +
+        '<p class="muted">파일당 16 MB · 최대 20개. 원본과 추출된 본문은 이 PC의 자문 보관함에 저장됩니다.</p>' +
+        wsubmit("선택한 파일 가져오기") + '</form>');
+    case "archive-drive":
+      archiveDriveResult = undefined;
+      archiveDriveQuery = "";
+      return archiveDriveDialog();
+    case "archive-drive-copy":
+    case "archive-drive-pdf":
+      return dialog("Drive 파일 가져오기", '<form id="ws-archive-drive-import" class="stack">' +
+        '<input type="hidden" name="id" value="' + E(id) + '"><input type="hidden" name="pdf" value="' +
+        (action === "archive-drive-pdf" ? "1" : "0") + '"><p>선택한 ' +
+        (action === "archive-drive-pdf" ? "Google 문서를 PDF로 변환해" : "Drive 파일을") +
+        ' 이 PC의 보관함에 저장합니다.</p>' + wsubmit("보관함에 가져오기") + '</form>');
+    case "archive-markdown": {
+      return dialog("Markdown 내보내기", '<form id="ws-archive-markdown" class="stack">' +
+        '<input type="hidden" name="id" value="' + E(id) + '"><p>' +
+        (id ? "이 기록을" : "현재 검색 조건과 일치하는 모든 기록을") +
+        ' 평문 Markdown 파일로 저장합니다. 다른 AI에 전달할 내용은 파일에서 확인할 수 있습니다.</p>' +
+        wsubmit("Markdown 다운로드") + '</form>');
+    }
+    case "archive-original": {
+      const file = await api("archive.document.original", {id});
+      return blobDownload(file.filename, file.content, file.mime);
+    }
+    case "archive-print": return printArchiveRecord(archiveRecord);
+    case "archive-body":
+      return dialog("검색용 본문", '<form id="ws-archive-document-text" class="stack"><input type="hidden" name="id" value="' +
+        E(id) + '">' + wtext("본문", "body", archiveRecord.answer, 200000, true) + wsubmit("본문 저장") + '</form>');
+    case "archive-upload": {
+      if (!data.google?.drive_write) return workspaceConnect("drive_write");
+      const row = await api("archive.get", {id});
+      const choices = row.filename ? [["original", "보관된 원본"], ["markdown", "Markdown"]] : [["markdown", "Markdown"]];
+      return dialog("Google Drive에 자문 저장", '<form id="ws-archive-upload" class="stack">' +
+        '<input type="hidden" name="id" value="' + E(id) + '">' +
+        '<p>' + E(data.google.drive_write.email + " 계정의 ‘하루 비서 자문’ 폴더에 저장합니다.") + '</p>' +
+        wselect("저장 형식", "format", choices, choices[0][0]) + wsubmit("이 Drive에 저장") + '</form>');
+    }
     case "archive-profile": return archiveProfile(archiveRecord, (await api("archive.find")).records);
     case "archive-note":
       return dialog("후속 질의와 답변", '<form id="ws-archive-note" class="stack"><input type="hidden" name="id" value="' + E(id) + '">' +
@@ -374,7 +487,7 @@ async function workspaceAction(action, id) {
 }
 
 async function workspaceSubmit(form, d) {
-  switch (form.id) {
+  switch (form.getAttribute("id")) {
     case "ws-google": {
       const flow = await api("google.start", d);
       dialog("Google 연결 확인", '<div class="stack"><p>Google 계정에서 권한 승인을 마친 뒤 연결을 확인하세요.</p>' +
@@ -429,6 +542,40 @@ async function workspaceSubmit(form, d) {
       return showDriveDraft(row);
     }
     case "ws-archive-find": return loadArchive(d);
+    case "ws-archive-add-files": {
+      const files = [...form.elements.files.files];
+      if (!files.length || files.length > 20 || files.some(file => !file.size || file.size > 16000000))
+        throw Error("비어 있지 않은 16 MB 이하의 파일을 최대 20개 선택해 주세요.");
+      return archiveImportFiles(files);
+    }
+    case "ws-archive-drive-search":
+      archiveDriveQuery = d.query;
+      archiveDriveResult = await api("archive.drive.search", {query:d.query});
+      return archiveDriveDialog();
+    case "ws-archive-drive-import": {
+      const result = await api("archive.drive.import", {id:d.id, pdf:d.pdf === "1", confirmed:true});
+      if (view === "archive") await loadArchive({});
+      toast(result.created ? "Drive 파일을 가져왔습니다." : "이미 보관한 파일입니다.");
+      return archiveDetail(await api("archive.get", {id:result.id}));
+    }
+    case "ws-archive-document-text": {
+      const row = await api("archive.document.text", d);
+      if (view === "archive") await loadArchive();
+      return archiveDetail(row);
+    }
+    case "ws-archive-markdown": {
+      const file = await api("archive.markdown", {id:d.id, filters:archiveFilters});
+      blobDownload(file.filename, file.content, file.mime);
+      if (d.id) return archiveDetail(await api("archive.get", {id:d.id}));
+      return closeDialog();
+    }
+    case "ws-archive-upload": {
+      const file = await api("archive.drive.upload", {...d, confirmed:true});
+      const row = await api("archive.get", {id:d.id});
+      archiveDetail(row);
+      toast("Drive에 " + file.filename + " 파일을 저장했습니다.");
+      return;
+    }
     case "ws-archive-profile": {
       const properties = Object.fromEntries(Object.entries(d).filter(([k]) => k.startsWith("property_")).map(([k,v]) => [k.slice(9),v]));
       const row = await api("archive.profile", {...d, properties, links:[...form.elements.links.selectedOptions].map(o => o.value)});
@@ -460,7 +607,7 @@ async function workspaceSubmit(form, d) {
       const result = await api("archive.import", {token, password:d.password, confirmed:form.confirmed.checked});
       closeDialog();
       await loadArchive();
-      return toast("자문 " + result.cases + "건 · 기존 참고 " + result.examples + "건을 가져왔습니다.");
+      return toast("자문 " + result.cases + "건 · 기존 참고 " + result.examples + "건 · 파일 " + result.documents + "건을 가져왔습니다.");
     }
   }
 }

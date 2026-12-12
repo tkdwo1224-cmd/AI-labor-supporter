@@ -195,24 +195,18 @@ function calendar() {
   };
   return (
     heading("일정과 업무", btn("new", icon("plus") + " 일정 추가", "primary")) +
+    scheduleSummary() + monthCalendar() +
+    '<details class="card space"' + (tab !== "전체" ? " open" : "") + '><summary>업무 목록</summary>' +
     `<div class="tabs">${Object.keys(vals)
       .map((k) => btn("tab", k, k === tab ? "selected" : "", k))
       .join("")}</div>` +
-    taskList(data.tasks.filter(vals[tab] || vals["전체"])) + googleCalendarSection()
+    taskList(data.tasks.filter(vals[tab] || vals["전체"])) + '</details>'
   );
 }
 function inbox() {
   return (
     heading("수신함") +
-    `<div class="actions">${["Gmail", "네이버", "다음", "Notion"].map((x) => btn(data.connections[x] ? "sync" : "connect", E(x) + (data.connections[x] ? " 가져오기" : awaitingNotionPage(x) ? " 페이지 설정" : " 연결"), "secondary", x)).join("")}</div><div class="sectionhead"><h2>최근 자료</h2><span class="stat">${data.inbox.length}</span></div>` +
-    (data.inbox.length
-      ? data.inbox
-          .map(
-            (x) =>
-              `<div class="item"><span class="pill">${E(x.provider)}</span><div class="grow"><strong>${E(x.title)}</strong><small>${E(x.summary || relativeDate(x.updated))}</small></div>${btn("item", "열기", "secondary", x.id)}</div>`,
-          )
-          .join("")
-      : empty("계정을 연결하고 자료를 가져오세요."))
+    inboxOverview()
   );
 }
 function chatLinks(message) {
@@ -645,7 +639,7 @@ async function showItem(id) {
       : "";
   dialog(
     r.title || "자료",
-    `<div class="actions"><span class="pill">${E(r.provider)}</span>${origin}</div><p class="note space">${E(r.summary || r.body?.slice(0, 3000))}</p><div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}</div>`,
+    `<div class="actions"><span class="pill">${E(r.provider)}</span>${origin}</div><p class="note space">${E(r.summary || r.body?.slice(0, 3000))}</p>${r.suggestion ? `<h3>일정·업무 제안</h3><p class="note">${E(r.suggestion)}</p>` : ""}<div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}</div>`,
   );
 }
 function localISO(d) {
@@ -728,6 +722,7 @@ document.addEventListener("click", async (ev) => {
     else if (a === "tab") {
       tab = id;
       render();
+      document.querySelector('[data-act="tab"].selected')?.closest("details")?.setAttribute("open", "");
     } else if (a === "complete") {
       await api("task.save", {
         ...t,
@@ -905,7 +900,8 @@ document.addEventListener("change", async (e) => {
   }
 });
 document.addEventListener("input", (e) => {
-  if (e.target.closest("#prefs,#searchform,#askform")) formDirty = true;
+  if (e.target.closest("#prefs,#searchform,#askform,#advisor-quick")) formDirty = true;
+  if (e.target.matches("#advisor-quick textarea[name=question]")) quickQuestion = e.target.value;
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.isComposing && e.target.id === "notion-query") {

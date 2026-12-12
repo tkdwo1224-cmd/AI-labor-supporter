@@ -82,6 +82,30 @@ class GoogleFixture:
             if params.get("alt") == "media":
                 return "# 교육\n내용 예시".encode()
             return {"id": "document", "name": "직원 교육.md", "mimeType": "text/markdown"}
+        if feature == "drive_write":
+            if d.get("location"):
+                self.upload_metadata = body
+                return "https://www.googleapis.com/upload/drive/v3/files?upload_id=test-session"
+            if method == "PUT":
+                self.counter += 1
+                ident = f"file-{self.counter}"
+                self.files[ident] = self.upload_metadata, body
+                return {"id": ident}
+            if method == "GET":
+                query = params["q"]
+                return {"files": [{"id": ident} for ident, (meta, _) in self.files.items()
+                                  if any(value in query for value in meta.get("appProperties", {}).values())]}
+            if isinstance(body, dict):
+                metadata, content = body, b""
+            else:
+                message = BytesParser(policy=policy.default).parsebytes(
+                    b"Content-Type: " + d["content_type"].encode() + b"\r\n\r\n" + body)
+                metadata, content = [part.get_payload(decode=True) for part in message.iter_parts()]
+                metadata = json.loads(metadata)
+            self.counter += 1
+            ident = f"file-{self.counter}"
+            self.files[ident] = metadata, content
+            return {"id": ident}
         raise AssertionError((feature, url))
 
 
@@ -208,6 +232,59 @@ class PersonalWorkspaceTests(unittest.TestCase):
         self.assertEqual(unseal(key, data, b"memo"), b"private data")
         with self.assertRaises(ValueError):
             unseal(key, data[:-1] + bytes([data[-1] ^ 1]), b"memo")
+
+    def test_archive_original_markdown_drive_and_portable_round_trip(self):
+        dispatch = self.app.dispatch
+        original = "# 연차유급휴가\n\n회신은 다음 주에 진행합니다.\n".encode()
+        token = None
+        for offset in range(0, len(original), 18):
+            token = dispatch("archive.chunk", {"token": token, "offset": offset,
+                              "content": base64.b64encode(original[offset:offset + 18]).decode()})["token"]
+        with self.assertRaises(ValueError):
+            dispatch("archive.document.import", {"token": token, "filename": "기존 자문.md"})
+        document = dispatch("archive.document.import", {"token": token, "filename": "기존 자문.md", "confirmed": True})
+        ident = document["id"]
+        with self.app.store.db() as db:
+            self.assertNotIn("연차유급휴가".encode(), db.execute("SELECT payload FROM advisory_documents").fetchone()[0])
+            self.assertNotEqual(db.execute("SELECT original FROM advisory_documents").fetchone()[0], original)
+        self.assertEqual(base64.b64decode(dispatch("archive.document.original", {"id": ident})["content"]), original)
+        self.assertEqual(dispatch("archive.find", {"query": "회신은 다음 주에"})["records"][0]["id"], ident)
+        rendered = base64.b64decode(dispatch("archive.markdown", {"filters": {"query": "연차유급"}})["content"])
+        self.assertIn("회신은 다음 주에".encode(), rendered)
+        with self.assertRaises(ValueError):
+            dispatch("archive.drive.upload", {"id": ident, "format": "original"})
+        upload = {"id": ident, "format": "original", "confirmed": True}
+        sent = dispatch("archive.drive.upload", upload)
+        self.assertEqual(dispatch("archive.drive.upload", upload), sent)
+        self.assertEqual(self.google.files[sent["id"]][1], original)
+        large_file = b"x" * 5_000_001
+        large_upload = self.app.drive.archive_upload("large.txt", large_file)
+        self.assertEqual(self.google.files[large_upload["id"]][1], large_file)
+        self.assertEqual(dispatch("archive.drive.search", {"query": ""})["files"][0]["id"], "document")
+        remote = dispatch("archive.drive.import", {"id": "document", "confirmed": True})
+        self.assertIn("내용 예시", dispatch("archive.get", {"id": remote["id"]})["answer"])
+        case = self.app.advisory.save_case({"category": "leave", "workflow": True, "question": "비공개고객 연차 수당"})
+        related = dispatch("advisory.related", {"id": case["id"]})
+        self.assertEqual(related["records"][0]["id"], ident)
+        with patch.object(self.app.drive, "query", wraps=self.app.drive.query) as query:
+            dispatch("advisory.related", {"id": case["id"], "drive": True})
+            self.assertNotIn("비공개고객", query.call_args.args[0]["query"])
+        other = App(self.root / "archive-target").archive
+        password = "move archive fixture"
+        backup = self.app.archive.export({"password": password})["content"]
+        token = other.import_chunk({"offset": 0, "content": backup})["token"]
+        self.assertEqual(other.import_data({"token": token, "confirmed": True, "password": password})["documents"], 2)
+        self.assertEqual(other.original(ident)[1], original)
+
+    def test_inbox_keeps_recent_rows_for_every_provider(self):
+        self.app.store.record_items([{"id": f"m-{i}", "provider": "Gmail", "title": "메일", "body": "시험",
+                                      "origin": "", "updated": f"2026-12-01T{i // 60:02d}:{i % 60:02d}:00"}
+                                     for i in range(260)] +
+                                    [{"id": "daum", "provider": "다음", "title": "이전 메일", "body": "12월 17일까지 회신",
+                                      "origin": "", "updated": "2026-11-28T10:00:00"}])
+        rows = self.app.store.listing("inbox")
+        self.assertEqual(len(rows), 250)
+        self.assertEqual(next(row for row in rows if row["id"] == "daum")["preview"], "12월 17일까지 회신")
 
     def test_chat_feature_help_uses_current_product_guidance(self):
         examples = {

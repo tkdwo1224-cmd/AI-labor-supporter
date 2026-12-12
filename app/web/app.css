@@ -719,6 +719,39 @@ a {
 .feeds li { line-height: 1.7; }
 .headline { padding-block: 14px; }
 .feeds .headline:last-of-type { border-bottom-color: transparent; }
+.overview-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 16px; }
+.overview-columns > *, .overview-columns .grow { min-width: 0; overflow-wrap: anywhere; }
+.overview-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(95px, 1fr)); gap: 8px; }
+.overview-counts > div { display: grid; gap: 3px; border-radius: 8px; background: var(--tint); padding: 9px 12px; }
+.overview-counts small, .calendar-weekday, .calendar-day small { color: var(--muted); }
+.overview-counts strong { font-size: 20px; }
+.calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.calendar-weekday { font-size: 12px; text-align: center; padding-block: 5px; }
+.calendar-day { display: flex; flex-direction: column; align-items: stretch; justify-content: start; gap: 4px;
+  min-width: 0; min-height: 76px; padding: 6px 8px; text-align: left; color: var(--ink); background: var(--bg); border: 1px solid var(--line); }
+.calendar-day.outside { color: var(--muted); }
+.calendar-day.is-today > span:first-child { color: var(--accent); font-weight: 750; }
+.calendar-day[aria-pressed="true"] { border-color: var(--accent); background: var(--tint); }
+.calendar-chip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 11px; }
+.calendar-heading { margin: 0; gap: 8px; flex-wrap: wrap; }
+.calendar-heading :is(h2,h3) { margin: 0; }
+#haru-archive-print { display: none; }
+@media print {
+  @page { size: A4; margin: 18mm; }
+  body:has(#haru-archive-print) > :not(#haru-archive-print) { display: none !important; }
+  body:has(#haru-archive-print) { margin: 0; background: white; }
+  #haru-archive-print { display: block; color: #191919; font: 11pt/1.65 "Malgun Gothic", sans-serif; }
+  #haru-archive-print h1 { font-size: 20pt; break-after: avoid; }
+  #haru-archive-print div { white-space: pre-wrap; overflow-wrap: anywhere; }
+}
+@media (max-width: 780px) {
+  .overview-columns { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 620px) {
+  .calendar-day { min-height: 50px; padding: 4px; text-align: center; }
+  .calendar-day small { display: block; font-size: 10px; }
+  .calendar-chip { display: none; }
+}
 @media (min-width: 960px) {
   #rail { width: 180px; padding: 5px 12px 15px; gap: 4px; align-items: stretch; }
   main { margin-left: 180px; }

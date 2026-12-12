@@ -196,7 +196,9 @@ class Store:
     def listing(self, table):
         queries = {
             "memos": "SELECT message_id,body,at FROM memos ORDER BY message_id DESC",
-            "inbox": "SELECT id,provider,title,origin,updated,summary,suggestion FROM inbox ORDER BY updated DESC LIMIT 250",
+            "inbox": """SELECT id,provider,title,origin,updated,summary,suggestion,substr(body,1,1200) AS preview
+                        FROM (SELECT *,row_number() OVER (PARTITION BY provider ORDER BY updated DESC,id) AS provider_rank
+                              FROM inbox) ORDER BY provider_rank>8,updated DESC,id LIMIT 250""",
             "messages": "SELECT * FROM (SELECT * FROM messages ORDER BY id DESC LIMIT 100) ORDER BY id",
             "tools": """SELECT t.id,t.name,t.kind,t.analysis,t.enabled,t.digest,t.origin,t.added,
                    coalesce(o.pet,0) pet,coalesce(o.scheduled,0) scheduled,coalesce(o.inbox,0) inbox

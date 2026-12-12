@@ -89,7 +89,7 @@ try {
         '설정에서 업데이트를 확인할 수 있습니다. 새 정식 버전은 GitHub 릴리스에서 자동으로 받아 적용합니다.'
       if($Pilot){
         $intro="하루 비서 v$version 시범판"+[Environment]::NewLine+
-          "기존 시범판을 실행 중이면 펫을 우클릭해 '끝내기'를 선택한 뒤 설치 파일을 실행하세요."+[Environment]::NewLine+
+          "정식판이나 기존 시범판이 실행 중이면 펫을 우클릭해 '끝내기'를 선택한 뒤 설치 파일을 실행하세요."+[Environment]::NewLine+
           "시범판 데이터는 %LOCALAPPDATA%\AI Labor Supporter Pilot 폴더에 보관합니다."+[Environment]::NewLine+[Environment]::NewLine
         $updateGuide="다시 열려면 시작 메뉴에서 '하루 비서 시범판'을 검색하세요."+[Environment]::NewLine+
           '시범판을 갱신하려면 새 시범판 ZIP의 설치 파일을 실행하세요.'

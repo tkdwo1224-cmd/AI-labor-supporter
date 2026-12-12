@@ -1,3 +1,5 @@
+import base64
+from email.message import EmailMessage
 import sys
 import tempfile
 import unittest
@@ -5,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
-from connections import Connections
+from connections import Connections, gmail_text
 from storage import Store
 
 
@@ -15,6 +17,66 @@ class DirectConnectionTests(unittest.TestCase):
         self.addCleanup(self.directory.cleanup)
         self.store = Store(self.directory.name)
         self.conn = Connections(self.store)
+
+    def test_html_mail_collects_visible_text_without_signatures_from_markup(self):
+        markup = """<!DOCTYPE html><html><head><title>템플릿 제목</title><style>
+        #outlook a { padding:0; } div { margin:0; }</style></head><body>
+        <!--[if mso]><xml><o:PixelsPerInch>96</o:PixelsPerInch></xml><![endif]-->
+        <style>@media only screen { p { color: teal; } }</style>
+        <div style="display: none !important">미리보기용 숨김</div>
+        <script>show('실행 코드');</script><p>결제가 &amp; 취소되었습니다.</p>
+        <table><tr><td>취소 금액</td><td>5,000원</td></tr></table>
+        <img src="https://example.invalid/track"><p><a href="https://example.invalid/?code=1">상세 내역</a></p>
+        </body></html>"""
+        mime = EmailMessage()
+        mime["Subject"] = "HTML 영수증"
+        mime.set_content(markup, subtype="html")
+        mime.add_attachment("첨부 문서")
+        with patch("connections.imaplib.IMAP4_SSL") as server:
+            box = server.return_value.__enter__.return_value
+            box.select.return_value = "OK", [b"1"]
+            box.response.return_value = "UIDVALIDITY", [b"12"]
+            box.uid.side_effect = [("OK", [b"19"]), ("OK", [(b"1", mime.as_bytes())])]
+            self.conn.setup({"service":"다음", "daum_user":"demo@example.invalid", "daum_password":"app-pass"})
+        expected = "결제가 & 취소되었습니다.\n취소 금액 5,000원\n상세 내역"
+        self.assertEqual(self.store.listing("inbox")[0]["preview"], expected)
+
+        def part(mime_type, value, name=""):
+            return {"mimeType": mime_type, "filename": name,
+                    "body": {"data": base64.urlsafe_b64encode(value.encode()).decode()}}
+        html = part("text/html", markup)
+        payload = {"mimeType": "multipart/mixed", "parts": [
+            {"mimeType": "multipart/alternative", "parts": [part("text/plain", ""), html]},
+            part("text/plain", "첨부 문서", "첨부.txt"),
+        ]}
+        self.assertEqual(gmail_text(payload), expected)
+        payload["parts"][0]["parts"][0] = part("text/plain", "직접 작성한 본문")
+        self.assertEqual(gmail_text(payload), "직접 작성한 본문")
+
+    def test_existing_mail_style_is_cleaned_without_fetching_again(self):
+        body = """  #outlook a { padding:0; }
+        body { margin:0;padding:0;-webkit-text-size-adjust:100%; }
+        table, td { border-collapse:collapse;mso-table-lspace:0pt; }
+
+        96
+
+        .mj-outlook-group-fix { width:100% !important; }
+        @import url(https://example.invalid/fonts.css);
+        @media only screen and (min-width:480px) { .mj-column-per-100 { width:100%; } }
+        결제 취소가 완료되었습니다.
+        96
+        """
+        row = {"id":"receipt","provider":"다음","title":"결제","body":body,"origin":"","updated":"2030-01-01"}
+        self.store.record_items([row, {**row, "id":"legit", "body":"CSS 작성 예시\n#outlook a { padding:0; }"},
+                                 {**row, "id":"notion", "provider":"Notion"}])
+        with self.store.db() as db:
+            db.execute("DELETE FROM settings WHERE k='mail_body_cleanup_1'")
+            db.execute("UPDATE inbox SET summary='이전 요약' WHERE id='receipt'")
+        migrated = {item["id"]: item for item in Store(self.directory.name).listing("inbox")}
+        self.assertEqual(migrated["receipt"]["preview"], "결제 취소가 완료되었습니다.\n        96")
+        self.assertEqual(migrated["receipt"]["summary"], "")
+        self.assertEqual(migrated["legit"]["preview"], "CSS 작성 예시\n#outlook a { padding:0; }")
+        self.assertEqual(migrated["notion"]["preview"], body)
 
     def test_three_imap_services_authenticate_and_import(self):
         for service, prefix, host in [

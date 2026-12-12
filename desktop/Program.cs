@@ -192,6 +192,41 @@ static class Program
         int i = Array.IndexOf(args, flag);
         return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
     }
+    static string InstanceId(string root)
+    {
+        using (var hash = SHA256.Create())
+            return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(root))).Replace("-", "").Substring(0, 16);
+    }
+    static bool ClaimInstance(string id, Stack<Mutex> owned)
+    {
+        var mutex = new Mutex(false, @"Local\LaborSupporter-" + id);
+        try
+        {
+            if (!mutex.WaitOne(0))
+            {
+                mutex.Dispose();
+                return false;
+            }
+        }
+        catch (AbandonedMutexException) { }
+        owned.Push(mutex);
+        return true;
+    }
+    static void ReleaseInstances(Stack<Mutex> owned)
+    {
+        while (owned.Count > 0)
+            using (var mutex = owned.Pop())
+                mutex.ReleaseMutex();
+    }
+    static bool NotifyInstance(string id, bool connections)
+    {
+        string prefix = connections ? @"Local\LaborSupporterConnections-" : @"Local\LaborSupporterOpen-";
+        EventWaitHandle signal;
+        if (!EventWaitHandle.TryOpenExisting(prefix + id, out signal))
+            return false;
+        using (signal)
+            return signal.Set();
+    }
     [STAThread]
     static int Main(string[] args)
     {
@@ -202,22 +237,22 @@ static class Program
         Testing = smoke != null;
         string custom = Environment.GetEnvironmentVariable("SUPPORTER_ROOT");
         CustomInstall = !String.IsNullOrEmpty(custom);
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        string releaseRoot = Path.Combine(local, "AI Labor Supporter");
+        string pilotRoot = Path.Combine(local, "AI Labor Supporter Pilot");
         if (IsPilot && String.IsNullOrEmpty(custom))
-            custom = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                  "AI Labor Supporter Pilot");
-        Root = Path.GetFullPath(smoke ?? custom ??
-                                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                                             "AI Labor Supporter"));
+            custom = pilotRoot;
+        Root = Path.GetFullPath(smoke ?? custom ?? releaseRoot);
         Data = Path.Combine(Root, "data");
         Directory.CreateDirectory(Data);
         Version = ResourceText("version");
         runDir = Path.Combine(Root, "versions", Version);
         Installed = Path.Combine(runDir, "Supporter.exe");
-        string id;
-        using (var hash = SHA256.Create()) id =
-            BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(Root))).Replace("-", "").Substring(0, 16);
-        bool owner = false;
-        Mutex mutex = null;
+        string id = InstanceId(Root);
+        bool defaultInstall = !Testing && !CustomInstall;
+        // Claim both default roots in the same order, including the names used by older releases.
+        string[] instances = defaultInstall ? new[] { InstanceId(releaseRoot), InstanceId(pilotRoot) } : new[] { id };
+        var owned = new Stack<Mutex>();
         try
         {
             string wait = One(args, "--wait-pid");
@@ -231,19 +266,23 @@ static class Program
                 catch (ArgumentException)
                 {
                 }
-            mutex = new Mutex(true, @"Local\LaborSupporter-" + id, out owner);
-            if (!owner)
-            {
-                try
+            foreach (string instance in instances)
+                if (!ClaimInstance(instance, owned))
                 {
-                    string prefix = args.Contains("--connections") ? @"Local\LaborSupporterConnections-" : @"Local\LaborSupporterOpen-";
-                    using (var s = EventWaitHandle.OpenExisting(prefix + id)) s.Set();
+                    // Older pilot builds can be open when the existing release upgrades itself.
+                    // Complete that restart; the pilot can be closed independently.
+                    if (!IsPilot && instance != id && wait != null)
+                        break;
+                    if (!args.Contains("--background"))
+                    {
+                        bool connections = args.Contains("--connections");
+                        if (!NotifyInstance(id, connections))
+                            foreach (string alternate in instances.Where(other => other != id))
+                                if (NotifyInstance(alternate, connections))
+                                    break;
+                    }
+                    return 0;
                 }
-                catch
-                {
-                }
-                return 0;
-            }
             OpenSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\LaborSupporterOpen-" + id);
             ConnectionsSignal = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\LaborSupporterConnections-" + id);
             string currentFile = Path.Combine(Root, "current.txt");
@@ -254,8 +293,7 @@ static class Program
                 string newer = Path.Combine(Root, "versions", previous, "Supporter.exe");
                 if (File.Exists(newer))
                 {
-                    mutex.ReleaseMutex();
-                    owner = false;
+                    ReleaseInstances(owned);
                     Start(newer, args.Contains("--connections") ? "--connections" : args.Contains("--background") ? "--background" : "");
                     return 0;
                 }
@@ -321,10 +359,7 @@ static class Program
                 OpenSignal.Dispose();
             if (ConnectionsSignal != null)
                 ConnectionsSignal.Dispose();
-            if (owner && mutex != null)
-                mutex.ReleaseMutex();
-            if (mutex != null)
-                mutex.Dispose();
+            ReleaseInstances(owned);
         }
     }
 }

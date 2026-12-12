@@ -63,6 +63,7 @@ let previousState = "",
   toastTimer = 0,
   lastTheme = "";
 let feedbackPrepared;
+let chatThread = "";
 const requestedPage = new URLSearchParams(location.search).get("page");
 if (Object.hasOwn(pages, requestedPage)) view = requestedPage;
 selectedTool = new URLSearchParams(location.search).get("tool") || "";
@@ -120,12 +121,15 @@ function closeDialog() {
 }
 async function refresh(force = true) {
   const sequence = ++refreshSequence;
-  const latest = await api("state");
+  const latest = await api("state", {thread:chatThread});
   if (sequence < appliedSequence) {
     if (force) render();
     return;
   }
   appliedSequence = sequence;
+  const chatThreadChanged = Boolean(chatThread && chatThread !== latest.chat_thread);
+  chatThread = latest.chat_thread;
+  if (chatThreadChanged) lastAction = null;
   const serial = JSON.stringify(latest);
   data = latest;
   if (data.update.state === "pilot") document.title = "하루 비서 시범판 · AI Labor Supporter";
@@ -146,7 +150,7 @@ async function refresh(force = true) {
   if (force || previousState !== serial) {
     previousState = serial;
     if (
-      force ||
+      force || (view === "chat" && chatThreadChanged) ||
       (!working &&
         !formDirty &&
         !$("#dialog").open &&
@@ -238,15 +242,18 @@ function chat() {
     )
     .join("");
   return (
-    heading("채팅", '<div class="actions">' + btn("chat-advice", "자문 작성") + btn("nav", "내 메모 관리", "secondary", "memos") +
-      btn("feedback", "VOC 입력") + "</div>") +
-    `<label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
+    heading("채팅", '<div class="actions">' + btn("chat-new", icon("plus") + " 새 대화 시작", "primary") +
+      (list ? btn("chat-save", "대화 저장") + btn("chat-delete", "대화 삭제", "danger", chatThread) : "") + "</div>") +
+    `<div class="actions chat-tools"><label>대화 기록<select id="chat-history" ${chatPending ? "disabled" : ""}>${opts(data.chat_threads.map(row =>
+      [row.id, row.id === "legacy" ? "기존 대화" : (row.title || "대화") + " · " + relativeDate(row.updated)]), chatThread)}</select></label>
+    <label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
       .filter((t) => t.enabled)
       .map(
         (t) =>
           `<option value="${E(t.id)}" ${selectedTool === t.id ? "selected" : ""}>${E(t.name)}</option>`,
       )
-      .join("")}</select></label>` +
+      .join("")}</select></label>${btn("chat-advice", "자문 작성")}
+      ${btn("nav", "내 메모 관리", "secondary", "memos")}${btn("feedback", "VOC 입력")}</div>` +
     (list || empty("‘하루 비서 기능 알려줘’ 또는 ‘임금 자문 찾아줘’처럼 물어보세요.")) +
     (chatPending
       ? `<div class="msg user">${E(chatPending)}</div><p class="muted">답변을 작성하고 있습니다…</p>`
@@ -261,6 +268,22 @@ function chat() {
         )
       : "")
   );
+}
+async function switchChat(thread = "") {
+  if (chatPending) {
+    toast("답변을 받은 뒤 대화를 전환해 주세요.");
+    return;
+  }
+  const result = await api(thread ? "chat.open" : "chat.new", {thread});
+  await activateChat(result.thread);
+}
+async function activateChat(thread) {
+  chatThread = thread;
+  if ($("#ask")) $("#ask").value = "";
+  lastAction = null;
+  await refresh();
+  window.scrollTo(0, 0);
+  $("#ask")?.focus({preventScroll:true});
 }
 function search() {
   return (
@@ -637,9 +660,15 @@ async function showItem(id) {
     )
       ? `<a href="${E(r.origin)}" target="_blank" rel="noreferrer">원문 열기</a>`
       : "";
+  const {title, due} = mailSuggestion(r);
+  const body = `<p class="note space">${E(r.body || "가져온 본문이 없습니다.")}</p>`;
   dialog(
     r.title || "자료",
-    `<div class="actions"><span class="pill">${E(r.provider)}</span>${origin}</div><p class="note space">${E(r.summary || r.body?.slice(0, 3000))}</p>${r.suggestion ? `<h3>일정·업무 제안</h3><p class="note">${E(r.suggestion)}</p>` : ""}<div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}</div>`,
+    `<div class="actions"><span class="pill">${E(r.provider)}</span>${origin}</div>
+    ${r.summary ? `<h3 class="space">AI 요약</h3><p class="note">${E(r.summary)}</p>
+      <details class="space"><summary>가져온 본문 보기</summary>${body}</details>` : body}
+    ${title ? `<h3>일정·업무 제안</h3><p class="note">${E([title, due && relativeDate(due)].filter(Boolean).join(" · "))}</p>` : ""}
+    <div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}</div>`,
   );
 }
 function localISO(d) {
@@ -654,6 +683,27 @@ document.addEventListener("click", async (ev) => {
   b.disabled = true;
   try {
     if (a.startsWith("ws-")) await workspaceAction(a.slice(3), id);
+    else if (a === "chat-new") await switchChat();
+    else if (a === "chat-save") {
+      dialog("대화 저장", `<p>현재 대화의 질문과 답변 전체를 이 PC에 Markdown 파일로 저장합니다.</p>
+        <div class="actions space">${btn("chat-download", "Markdown 다운로드", "primary", chatThread)}</div>`);
+    } else if (a === "chat-download") {
+      const file = await api("chat.export", {thread:id});
+      blobDownload(file.filename, file.content, file.mime);
+      closeDialog();
+      toast("대화를 Markdown으로 저장했습니다.");
+    } else if (a === "chat-delete") {
+      if (chatPending) return toast("답변을 받은 뒤 대화를 삭제해 주세요.");
+      dialog("이 대화를 삭제할까요?", `<p>선택한 대화의 질문과 답변을 이 PC의 대화 기록에서 삭제합니다.</p>
+        <p class="muted">따로 저장한 메모, Markdown 파일, 기존 백업에는 해당 내용이 남을 수 있습니다.</p>
+        <div class="actions space">${btn("close", "취소")}${btn("chat-delete-confirm", "대화 삭제", "danger", id)}</div>`);
+    } else if (a === "chat-delete-confirm") {
+      const result = await api("chat.delete", {thread:id, confirmed:true});
+      sessionStorage.removeItem("chat-retry");
+      closeDialog();
+      await activateChat(result.thread);
+      toast("선택한 대화를 삭제했습니다.");
+    }
     else if (a === "chat-advice") await adviceFromChat();
     else if (a.startsWith("adv-")) await adviceAction(a.slice(4), id);
     else if (a === "nav") navigate(id);
@@ -774,7 +824,7 @@ document.addEventListener("click", async (ev) => {
       await showItem(id);
     } else if (a === "item-task") {
       const x = await api("item.get", { id });
-      const s = JSON.parse(x.suggestion || "{}");
+      const s = mailSuggestion(x);
       const old = data.tasks.find((t) => t.source === id) || {};
       taskDialog({
         ...old,
@@ -891,6 +941,14 @@ document.addEventListener("change", async (e) => {
     field.value = e.target.checked ? old.slice(0, 10) : "";
   }
   if (e.target.id === "chat-tool") selectedTool = e.target.value;
+  if (e.target.id === "chat-history") {
+    try {
+      await switchChat(e.target.value);
+    } catch (err) {
+      e.target.value = chatThread;
+      errorMsg(err);
+    }
+  }
   if (["toolfile", "toolfolder"].includes(e.target.id)) {
     try {
       await importFiles([...e.target.files]);
@@ -1017,8 +1075,8 @@ document.addEventListener("submit", async (e) => {
       navigate("chat");
       try {
         const old = JSON.parse(sessionStorage.getItem("chat-retry") || "null");
-        const request = old?.text === text && old?.tool === selectedTool ? old :
-          {text, tool: selectedTool, request_id: crypto.randomUUID()};
+        const request = old?.text === text && old?.tool === selectedTool && old?.thread === chatThread ? old :
+          {text, tool: selectedTool, thread:chatThread, request_id: crypto.randomUUID()};
         sessionStorage.setItem("chat-retry", JSON.stringify(request));
         const result = await api("chat", request);
         sessionStorage.removeItem("chat-retry");

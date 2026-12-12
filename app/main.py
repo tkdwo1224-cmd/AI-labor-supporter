@@ -102,10 +102,13 @@ class App:
             self.store.set("failed_release", failed.read_text("utf-8-sig").strip())
             failed.unlink()
 
-    def state(self):
+    def state(self, thread=None):
         opts = self.store.settings()
+        with self.store.db() as db:
+            thread = self.store.current_chat(db, thread)
+        threads = self.store.chat_threads(thread)
         tasks = self.store.tasks()
-        messages = self.chat_messages()
+        messages = self.chat_messages(thread)
         configured = self.conn.configured()
         notion = self.conn.notion_state()
         return {
@@ -119,12 +122,14 @@ class App:
             "inbox": self.store.listing("inbox"),
             "tools": self.store.listing("tools"),
             "messages": messages,
+            "chat_thread": thread,
+            "chat_threads": threads,
             "settings": opts,
             "connections": self.conn.status(),
             "configured": configured,
             "gmail_managed": bool(self.conn.managed_gmail()),
             "notion": notion,
-            "onboarding": not (opts.get("onboarding_done") or tasks or messages or any(configured.values()) or notion["account"]),
+            "onboarding": not (opts.get("onboarding_done") or opts.get("chat_thread") or tasks or messages or any(configured.values()) or notion["account"]),
             "codex": bool(ai.find_codex()),
             "update": self.update_view(),
             "navigation": self.navigation,
@@ -280,8 +285,8 @@ class App:
                 ).rowcount
                 if changed:
                     c.execute(
-                        "INSERT INTO messages(role,body,at) VALUES('assistant',?,?)",
-                        (job["name"] + " · " + job["title"] + "\n" + reply, now()),
+                        "INSERT INTO messages(role,body,at,thread) VALUES('assistant',?,?,?)",
+                        (job["name"] + " · " + job["title"] + "\n" + reply, now(), self.store.current_chat(c, "legacy")),
                     )
         except Exception as exc:
             self.store.set("tool_run_error", str(exc)[:300])
@@ -294,12 +299,12 @@ class App:
     def private_chat(payload):
         return json.loads(protect(payload, decrypt=True))
 
-    def chat_messages(self, *, limit=100, include_private=True):
-        where = "" if include_private else "WHERE p.message_id IS NULL"
+    def chat_messages(self, thread="legacy", *, limit=100, include_private=True):
+        private_filter = "" if include_private else "AND p.message_id IS NULL"
         with self.store.db() as db:
             rows = db.execute(f"""SELECT m.*,p.payload AS private_payload
                 FROM messages m LEFT JOIN chat_private p ON p.message_id=m.id
-                {where} ORDER BY m.id DESC LIMIT ?""", (limit,)).fetchall()
+                WHERE m.thread=? {private_filter} ORDER BY m.id DESC LIMIT ?""", (thread, limit)).fetchall()
         messages = []
         for row in reversed(rows):
             message = dict(row)
@@ -312,11 +317,38 @@ class App:
             messages.append(message)
         return messages
 
-    def save_chat(self, text, reply, action, token, tool, *, memo=None, private=False):
+    def export_chat(self, thread):
+        rows = self.chat_messages(thread, limit=-1)
+        if not rows:
+            raise ValueError("저장할 대화가 없습니다.")
+        output = ["# 하루 비서 대화"]
+        for row in rows:
+            who = "나" if row["role"] == "user" else "하루 비서"
+            output.extend(("## " + who + " · " + row["at"], row["body"]))
+        raw = "\n\n".join(output).encode("utf-8")
+        if len(raw) > 16_000_000:
+            raise ValueError("대화가 16 MB를 초과하여 저장할 수 없습니다.")
+        day = rows[0]["at"][:10]
+        return archive_file_response((f"하루비서-대화-{day}.md", raw, "text/markdown"))
+
+    def delete_chat(self, d):
+        thread = d.get("thread")
+        if d.get("confirmed") is not True or not isinstance(thread, str) or not thread:
+            raise ValueError("삭제할 대화를 확인해 주세요.")
+        if not self.chat_lock.acquire(False):
+            raise ValueError("진행 중인 답변이 완료된 뒤 대화를 삭제해 주세요.")
+        try:
+            return {"thread": self.store.delete_chat(thread)}
+        finally:
+            self.chat_lock.release()
+
+    def save_chat(self, text, reply, action, token, tool, *, thread=None, memo=None, private=False):
         with self.store.db() as db:
-            insert = "INSERT INTO messages(role,body,at) VALUES(?,?,?)"
-            user_id = db.execute(insert, ("user", "" if private else text, now())).lastrowid
-            reply_id = db.execute(insert, ("assistant", "" if private else reply, now())).lastrowid
+            db.execute("BEGIN IMMEDIATE")
+            thread = thread or self.store.current_chat(db)
+            insert = "INSERT INTO messages(role,body,at,thread) VALUES(?,?,?,?)"
+            user_id = db.execute(insert, ("user", "" if private else text, now(), thread)).lastrowid
+            reply_id = db.execute(insert, ("assistant", "" if private else reply, now(), thread)).lastrowid
             if private:
                 for ident, row in ((user_id, {"body": text}), (reply_id, {"body": reply, "action": action})):
                     db.execute("INSERT INTO chat_private VALUES(?,?)",
@@ -336,12 +368,16 @@ class App:
             if not text:
                 raise ValueError("질문을 입력해 주세요.")
             tid = d.get("tool")
+            with self.store.db() as c:
+                thread = d.get("thread") or self.store.current_chat(c)
+                if not c.execute("SELECT 1 FROM chat_threads WHERE id=?", (thread,)).fetchone():
+                    raise ValueError("대화를 다시 선택해 주세요.")
             token = d.get("request_id")
             if token is not None:
                 if not isinstance(token, str) or not 1 <= len(token) <= 80:
                     raise ValueError("메시지 전송 ID를 확인해 주세요.")
                 with self.store.db() as c:
-                    previous = c.execute("""SELECT u.body AS original,a.body AS answer,r.action,r.tool,
+                    previous = c.execute("""SELECT u.body AS original,u.thread,a.body AS answer,r.action,r.tool,
                         up.payload AS private_question,ap.payload AS private_reply
                         FROM chat_requests r JOIN messages u ON u.id=r.user_id
                         JOIN messages a ON a.id=r.reply_id
@@ -350,18 +386,18 @@ class App:
                 if previous:
                     original = (self.private_chat(previous["private_question"])["body"]
                                 if previous["private_question"] is not None else previous["original"])
-                    if original != text or previous["tool"] != (tid or ""):
+                    if original != text or previous["tool"] != (tid or "") or previous["thread"] != thread:
                         raise ValueError("다른 메시지에 사용된 전송 ID입니다.")
                     if previous["private_reply"] is not None:
                         replay = self.private_chat(previous["private_reply"])
                         return {"answer": replay["body"], "action": replay["action"]}
                     return {"answer": previous["answer"], "action": json.loads(previous["action"])}
-            recent = self.chat_messages(limit=1)
+            recent = self.chat_messages(thread, limit=1)
             prior_action = recent[0].get("action") if recent else None
             local = help_reply(text, prior_action) or self.archive.chat_lookup(text, prior_action)
             if local:
                 reply, action = local
-                return self.save_chat(text, reply, action, token, tid, private=True)
+                return self.save_chat(text, reply, action, token, tid, thread=thread, private=True)
             instruction = ""
             if tid:
                 with self.store.db() as c:
@@ -377,7 +413,7 @@ class App:
                     + row["instructions"]
                     + self.tool_context(row["inbox"])
                 )
-            history = self.chat_messages(limit=8, include_private=False)
+            history = self.chat_messages(thread, limit=8, include_private=False)
             tasks = [
                 {k: t[k] for k in ("id", "title", "due", "status")}
                 for t in self.store.tasks()
@@ -471,7 +507,7 @@ class App:
                     reply = "‘" + query + "’ 검색 결과를 PC에서 확인할 수 있습니다."
             except ValueError:
                 pass
-            return self.save_chat(text, reply, action, token, tid, memo=memo)
+            return self.save_chat(text, reply, action, token, tid, thread=thread, memo=memo)
         finally:
             self.chat_lock.release()
 
@@ -592,7 +628,17 @@ class App:
             return self.advisory_request(op, d)
         s = self.store
         if op == "state":
-            return self.state()
+            return self.state(d.get("thread"))
+        if op in ("chat.new", "chat.open"):
+            return {"thread": self.store.chat_select(d.get("thread"), create=op == "chat.new")}
+        if op == "chat.delete":
+            return self.delete_chat(d)
+        if op == "chat.export":
+            thread = d.get("thread")
+            if not thread:
+                with s.db() as db:
+                    thread = s.current_chat(db)
+            return self.export_chat(thread)
         if op == "onboarding.done":
             s.set("onboarding_done", True)
             return {}

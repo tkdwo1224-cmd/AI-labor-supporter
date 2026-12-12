@@ -305,6 +305,63 @@ class PersonalWorkspaceTests(unittest.TestCase):
             self.assertIn("기능 목록", self.app.chat({"text": "하루 비서에서 Slack 연동이 가능해?"})["answer"])
             ask.assert_not_called()
 
+    def test_new_chat_isolates_history_and_exports_the_selected_conversation(self):
+        app = self.app
+        app.store.message("user", "예전 대화의 별도 내용")
+        first = {"text":"하루 비서 기능 알려줘", "request_id":"original-chat-request"}
+        self.assertTrue(app.chat(first)["answer"])
+        thread = app.dispatch("chat.new", {})["thread"]
+        self.assertEqual(app.state()["messages"], [])
+        with self.assertRaisesRegex(ValueError, "전송 ID"):
+            app.chat({**first, "thread":thread})
+        with patch("main.ai.ask", return_value='{"answer":"새 대화 응답"}') as ask:
+            same_thread = {"thread":thread, "text":"별도의 질문입니다.", "request_id":"new-chat-request"}
+            self.assertEqual(app.chat(same_thread), app.chat(same_thread))
+            self.assertNotIn("예전 대화의 별도 내용", ask.call_args.args[0])
+            ask.assert_called_once()
+        self.assertEqual(App(self.root / "first").state()["chat_thread"], thread)
+        old = app.dispatch("chat.export", {"thread":"legacy"})
+        plain = base64.b64decode(old["content"]).decode()
+        self.assertIn("예전 대화의 별도 내용", plain)
+        self.assertIn("하루 비서 기능 알려줘", plain)
+        self.assertNotIn("새 대화 응답", plain)
+        app.dispatch("chat.open", {"thread":"legacy"})
+        self.assertEqual(app.state()["chat_thread"], "legacy")
+        self.assertEqual(app.state(thread)["messages"][-1]["body"], "새 대화 응답")
+
+    def test_delete_chat_removes_only_selected_history_and_preserves_memos(self):
+        app = self.app
+        app.save_chat("남길 질문", "남길 답변", None, "keep", "")
+        thread = app.dispatch("chat.new", {})["thread"]
+        app.save_chat("비공개 삭제 질문", "비공개 삭제 답변", {"action": "test"}, "erase", "",
+                      thread=thread, memo="독립 메모", private=True)
+        before = app.chat_messages(thread)
+        old_ids = {row["id"] for row in before}
+        with self.assertRaisesRegex(ValueError, "확인"):
+            app.dispatch("chat.delete", {"thread":thread})
+        self.assertEqual(app.chat_messages(thread), before)
+        request = {"thread":thread, "confirmed":True}
+        with app.chat_lock, self.assertRaisesRegex(ValueError, "진행 중"):
+            app.dispatch("chat.delete", request)
+        self.assertEqual(app.dispatch("chat.delete", request), {"thread":"legacy"})
+        self.assertEqual([r["body"] for r in app.state(thread)["messages"]], ["남길 질문", "남길 답변"])
+        with self.assertRaisesRegex(ValueError, "저장할"):
+            app.dispatch("chat.export", {"thread":thread})
+        with self.assertRaisesRegex(ValueError, "다시 선택"):
+            app.chat({"text":"삭제된 대화의 늦은 재시도", "thread":thread, "request_id":"erase"})
+        with app.store.db() as db:
+            self.assertFalse(db.execute("SELECT 1 FROM chat_requests WHERE token='erase'").fetchone())
+            self.assertEqual(db.execute("SELECT count(*) FROM chat_private").fetchone()[0], 0)
+            self.assertTrue(db.execute("SELECT 1 FROM chat_requests WHERE token='keep'").fetchone())
+        self.assertEqual(app.dispatch("memo.list", {})["notes"][0]["body"], "독립 메모")
+        replacement = app.dispatch("chat.delete", {"thread":"legacy", "confirmed":True})["thread"]
+        restarted = App(self.root / "first")
+        self.assertEqual([row["id"] for row in restarted.state()["chat_threads"]], [replacement])
+        self.assertEqual(restarted.state()["messages"], [])
+        restarted.save_chat("새 질문", "새 답변", None, "new", "")
+        self.assertGreater(restarted.state()["messages"][0]["id"], max(old_ids))
+        self.assertEqual(restarted.dispatch("memo.list", {})["notes"][0]["body"], "독립 메모")
+
     def test_chat_archive_lookup_and_answers_are_private(self):
         workflow = self.app.advisory
         category = next(iter(__import__("advisory").CATEGORIES))

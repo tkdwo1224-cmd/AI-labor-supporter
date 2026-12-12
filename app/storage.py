@@ -4,6 +4,11 @@ from pathlib import Path
 import json
 import sqlite3
 import uuid
+from mail_body import legacy_body
+
+
+MESSAGE_FIELDS = """id INTEGER PRIMARY KEY AUTOINCREMENT,role TEXT,body TEXT,at TEXT,
+                    thread TEXT NOT NULL DEFAULT 'legacy'"""
 
 
 def now():
@@ -31,7 +36,7 @@ class Store:
 
     def load_schema(self):
         with self.db() as c:
-            c.executescript("""
+            c.executescript(f"""
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,title TEXT NOT NULL,
@@ -41,10 +46,11 @@ class Store:
                 CREATE UNIQUE INDEX IF NOT EXISTS task_origin ON tasks(source) WHERE source<>'';
                 CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,provider TEXT,title TEXT,body TEXT,
                     origin TEXT,updated TEXT,summary TEXT DEFAULT '',suggestion TEXT DEFAULT '');
-                CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY,role TEXT,body TEXT,at TEXT);
+                CREATE TABLE IF NOT EXISTS messages({MESSAGE_FIELDS});
                 CREATE TABLE IF NOT EXISTS chat_requests(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
                     reply_id INTEGER NOT NULL, action TEXT NOT NULL, tool TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS chat_private(message_id INTEGER PRIMARY KEY, payload BLOB NOT NULL);
+                CREATE TABLE IF NOT EXISTS chat_threads(id TEXT PRIMARY KEY, created TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS feedback_draft(
                     id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS memos(message_id INTEGER PRIMARY KEY, body TEXT NOT NULL, at TEXT NOT NULL);
@@ -60,6 +66,85 @@ class Store:
                     digest TEXT,output TEXT,delivered INTEGER DEFAULT 0,
                     PRIMARY KEY(tool_id,task_id,due,digest));
             """)
+            c.execute("BEGIN IMMEDIATE")
+            schema = c.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='messages'").fetchone()[0]
+            if "AUTOINCREMENT" not in schema.upper():
+                has_thread = any(row["name"] == "thread" for row in c.execute("PRAGMA table_info(messages)"))
+                # Keep old message IDs. A retained memo must never attach to a later message.
+                c.execute(f"CREATE TABLE messages_migrated({MESSAGE_FIELDS})")
+                cols = "id,role,body,at,thread" if has_thread else "id,role,body,at"
+                c.execute(f"INSERT INTO messages_migrated({cols}) SELECT {cols} FROM messages")
+                c.execute("DROP TABLE messages")
+                c.execute("ALTER TABLE messages_migrated RENAME TO messages")
+                c.execute("""UPDATE sqlite_sequence SET seq=max(seq,coalesce((SELECT max(message_id) FROM memos),0))
+                             WHERE name='messages'""")
+            c.execute("CREATE INDEX IF NOT EXISTS message_thread ON messages(thread,id)")
+            c.execute("""INSERT OR IGNORE INTO chat_threads
+                SELECT 'legacy',coalesce((SELECT min(at) FROM messages WHERE thread='legacy'),?)
+                WHERE EXISTS(SELECT 1 FROM messages WHERE thread='legacy') OR NOT EXISTS(SELECT 1 FROM chat_threads)
+            """, (now(),))
+        self.repair_mail_cache()
+
+    def repair_mail_cache(self):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM settings WHERE k='mail_body_cleanup_1'").fetchone():
+                return
+            for row in db.execute("SELECT id,body FROM inbox WHERE provider IN ('Gmail','네이버','다음') AND body IS NOT NULL"):
+                cleaned = legacy_body(row["body"])
+                if cleaned != row["body"]:
+                    db.execute("UPDATE inbox SET body=?,summary='',suggestion='' WHERE id=?", (cleaned, row["id"]))
+            db.execute("INSERT INTO settings VALUES('mail_body_cleanup_1','true')")
+
+    def chat_threads(self, selected=None):
+        with self.db() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT t.id,t.created,coalesce(m.at,t.created) AS updated,
+                  substr(coalesce((SELECT body FROM messages
+                    WHERE thread=t.id AND role='user' ORDER BY id LIMIT 1),''),1,90) AS title
+                FROM chat_threads t LEFT JOIN messages m ON
+                  m.id=(SELECT max(id) FROM messages WHERE thread=t.id)
+                WHERE t.id=? OR m.id IS NOT NULL
+                ORDER BY updated DESC,t.rowid DESC
+            """, (selected,))]
+
+    def chat_select(self, ident=None, *, create=False):
+        if create:
+            ident = uuid.uuid4().hex
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if create:
+                db.execute("INSERT INTO chat_threads VALUES(?,?)", (ident, now()))
+            if not db.execute("SELECT 1 FROM chat_threads WHERE id=?", (ident,)).fetchone():
+                raise ValueError("대화 기록을 다시 선택해 주세요.")
+            db.execute("INSERT OR REPLACE INTO settings VALUES('chat_thread',?)", (json.dumps(ident),))
+        return ident
+
+    def current_chat(self, db, preferred=None):
+        return db.execute("""
+            SELECT id FROM chat_threads
+            ORDER BY id IS ? DESC,
+                     id IS (SELECT json_extract(v,'$') FROM settings WHERE k='chat_thread') DESC,
+                     rowid DESC
+            LIMIT 1
+        """, (preferred,)).fetchone()["id"]
+
+    def delete_chat(self, ident):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM chat_threads WHERE id=?", (ident,)).fetchone():
+                raise ValueError("이미 삭제된 대화입니다.")
+            db.execute("""DELETE FROM chat_requests
+                WHERE user_id IN (SELECT id FROM messages WHERE thread=?)
+                   OR reply_id IN (SELECT id FROM messages WHERE thread=?)""", (ident, ident))
+            db.execute("DELETE FROM chat_private WHERE message_id IN (SELECT id FROM messages WHERE thread=?)", (ident,))
+            db.execute("DELETE FROM messages WHERE thread=?", (ident,))
+            db.execute("DELETE FROM chat_threads WHERE id=?", (ident,))
+            if not db.execute("SELECT 1 FROM chat_threads LIMIT 1").fetchone():
+                db.execute("INSERT INTO chat_threads VALUES(?,?)", (uuid.uuid4().hex, now()))
+            selected = self.current_chat(db)
+            db.execute("INSERT OR REPLACE INTO settings VALUES('chat_thread',?)", (json.dumps(selected),))
+            return selected
 
     @contextmanager
     def db(self):
@@ -209,6 +294,8 @@ class Store:
 
     def message(self, role, body):
         with self.db() as c:
+            c.execute("BEGIN IMMEDIATE")
             c.execute(
-                "INSERT INTO messages(role,body,at) VALUES(?,?,?)", (role, body, now())
+                "INSERT INTO messages(role,body,at,thread) VALUES(?,?,?,?)",
+                (role, body, now(), self.current_chat(c))
             )

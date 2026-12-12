@@ -126,7 +126,7 @@ class Pet : Form
         BackColor = Color.Magenta;
         TransparencyKey = Color.Magenta;
         DoubleBuffered = true;
-        Text = "하루 비서 펫";
+        Text = Program.IsPilot ? "하루 비서 시범판 펫" : "하루 비서 펫";
         AccessibleName = Text;
         Cursor = Cursors.Hand;
         var area = Screen.PrimaryScreen.WorkingArea;
@@ -149,7 +149,7 @@ class Pet : Form
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("끝내기", null, (s, e) => Close());
         ContextMenuStrip = menu;
-        tray.Text = "하루 비서";
+        tray.Text = Program.IsPilot ? "하루 비서 시범판" : "하루 비서";
         tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
         tray.Visible = true;
         tray.ContextMenuStrip = menu;

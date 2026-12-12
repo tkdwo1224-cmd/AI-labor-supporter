@@ -85,6 +85,15 @@ function mailSentences(row) {
   return (row.preview || "").split(/\r?\n|(?<=[.!?。])\s+/u).map(value => value.trim())
     .filter(value => value.length >= 6 && !/^(?:https?:\/\/|수신거부|unsubscribe|view in browser|[-_=]{3,})/i.test(value));
 }
+function mailSuggestion(row) {
+  try {
+    const suggestion = JSON.parse(row.suggestion || "{}");
+    return {title:typeof suggestion?.title === "string" ? suggestion.title : "",
+      due:typeof suggestion?.due === "string" ? suggestion.due : ""};
+  } catch {
+    return {title:"", due:""};
+  }
+}
 function inboxOverview() {
   const recent = [...data.inbox].sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
   const email = recent.filter(row => providers.slice(0, 3).includes(row.provider));
@@ -93,7 +102,8 @@ function inboxOverview() {
   const suggestion = email.slice(0, 35).map(row => {
     const phrase = mailSentences(row).find(line =>
       /(?:\d{1,2}\s*월\s*\d{1,2}\s*일|\d{4}-\d{2}-\d{2}|(?:오전|오후)\s*\d{1,2}\s*시|까지\s*(?:회신|제출|신청|전달|확인)|회의 안건|제출 기한|회신 기한|마감일)/.test(line));
-    return {row, label: row.suggestion || phrase?.slice(0, 220)};
+    const {title, due} = mailSuggestion(row);
+    return {row, label: title ? [title, due && relativeDate(due)].filter(Boolean).join(" · ") : phrase?.slice(0, 220)};
   }).filter(item => item.label).slice(0, 5);
   return `<div class="actions space">${providers.map(x => btn(data.connections[x] ? "sync" : "connect",
     E(x) + (data.connections[x] ? " 가져오기" : awaitingNotionPage(x) ? " 페이지 설정" : " 연결"), "secondary", x)).join("")}</div>

@@ -6,7 +6,7 @@ from email.parser import BytesParser
 from email.utils import parsedate_to_datetime
 from datetime import datetime
 import hashlib
-import html
+from html import unescape
 import imaplib
 import json
 import os
@@ -19,6 +19,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, quote, urlsplit
 from urllib.request import Request, urlopen
+from mail_body import legacy_body, visible_html
 from storage import now
 import ai
 
@@ -115,25 +116,38 @@ def request_json(url, headers=None, data=None, form=False):
         ) from None
 
 
-def plain(s):
-    return html.unescape(re.sub(r"<[^>]{0,1000}>", " ", s))
-
-
 def gmail_text(part):
+    headers = {row["name"].lower(): row["value"] for row in part.get("headers", [])}
+    if part.get("filename") or headers.get("content-disposition", "").lower().split(";", 1)[0].strip() == "attachment":
+        return ""
+    typ = part.get("mimeType", "")
     parts = part.get("parts", [])
     if parts:
-        if part.get("mimeType") == "multipart/alternative":
-            part = next(
-                (p for p in parts if p.get("mimeType") == "text/plain"), parts[-1]
-            )
-            return gmail_text(part)
-        return "\n".join(gmail_text(p) for p in parts)[:18000]
-    typ = part.get("mimeType", "")
+        if typ == "multipart/alternative":
+            ordered = sorted(parts, key=lambda p: p.get("mimeType") != "text/plain")
+            return next((body for p in ordered if (body := gmail_text(p))), "")
+        if typ == "multipart/related":
+            content_type = headers.get("content-type", "")
+            mime = BytesParser(policy=policy.default).parsebytes(("Content-Type: " + content_type).encode())
+            root_id = mime.get_param("start")
+            root = next((p for p in parts if root_id and any(
+                h["name"].lower() == "content-id" and h["value"] == root_id for h in p.get("headers", []))), parts[0])
+            return gmail_text(root)
+        return "\n".join(body for p in parts if (body := gmail_text(p)))[:18000]
     encoded = part.get("body", {}).get("data", "")
     if typ not in ("text/plain", "text/html") or not encoded:
         return ""
-    val = base64.urlsafe_b64decode(encoded + "==").decode("utf-8", "replace")
-    return plain(val) if typ == "text/html" else val
+    try:
+        raw = base64.urlsafe_b64decode(encoded + "==")
+    except ValueError:
+        return ""
+    content_type = headers.get("content-type", typ)
+    charset = BytesParser(policy=policy.default).parsebytes(("Content-Type: " + content_type).encode()).get_content_charset()
+    try:
+        val = raw.decode(charset or "utf-8", "replace")
+    except LookupError:
+        val = raw.decode("utf-8", "replace")
+    return visible_html(val) if typ == "text/html" else legacy_body(val).strip()
 
 
 class Connections:
@@ -461,7 +475,7 @@ class Connections:
                 "(제목 없음)",
             )
             body = "\n\n".join(
-                gmail_text(m["payload"])[:4000] or m.get("snippet", "")
+                gmail_text(m["payload"])[:4000] or legacy_body(unescape(m.get("snippet", "")))
                 for m in msg[-5:]
             )
             dt = datetime.fromtimestamp(int(latest["internalDate"]) / 1000).isoformat(
@@ -520,10 +534,17 @@ class Connections:
                 if status != "OK" or not payload:
                     continue
                 m = BytesParser(policy=policy.default).parsebytes(payload)
-                content = m.get_body(preferencelist=("plain", "html"))
-                body = content.get_content() if content else ""
-                if content and content.get_content_type() == "text/html":
-                    body = plain(body)
+                body = ""
+                for preference in ("plain", "html"):
+                    content = m.get_body(preferencelist=(preference,))
+                    if content is not None:
+                        try:
+                            value = content.get_content()
+                        except LookupError:
+                            value = (content.get_payload(decode=True) or b"").decode("utf-8", "replace")
+                        body = visible_html(value) if preference == "html" else legacy_body(value).strip()
+                        if body:
+                            break
                 mid = str(
                     m.get("Message-ID") or (validity.decode() + ":" + uid.decode())
                 )

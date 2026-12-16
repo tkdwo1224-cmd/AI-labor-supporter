@@ -4,6 +4,7 @@ const workspaceFeatures = {
   calendar: "Google 캘린더",
   drive: "Google Drive 검색",
   drive_write: "Google Drive에 새 파일 저장",
+  drive_pick: "Google Drive 파일 선택",
   memo: "내 PC 간 메모 동기화",
 };
 let memoData;
@@ -14,6 +15,9 @@ let latestDriveDraft;
 let archiveData;
 let archiveFilters = {};
 let archiveRecord;
+let archivePickerFlow = "";
+let memoPhotos = [];
+let memoPhotoGeneration = 0;
 let editingField = null;
 
 const wbtn = (action, title, id = "", style = "secondary") => btn("ws-" + action, title, style, id);
@@ -58,6 +62,8 @@ function workspaceSettings() {
 }
 
 function workspaceConnect(feature, manual = false) {
+  if (feature === "drive_pick" && !manual && ["drive_pick", "drive_write", "drive", "calendar"].some(key => data.google?.[key]))
+    return startWorkspaceApproval({feature,use_saved:true});
   if (data.google_managed && !manual) return startWorkspaceApproval({feature, managed:true});
   const same = data.google?.[feature]?.project || Object.values(data.google || {})[0]?.project || "";
   dialog(workspaceFeatures[feature] + " 연결", '<form id="ws-google" class="stack">' +
@@ -71,10 +77,13 @@ function workspaceConnect(feature, manual = false) {
 
 async function startWorkspaceApproval(args) {
   const flow = await api("google.start", args);
-  dialog("Google 연결 확인", '<div class="stack"><p>Google 계정에서 필요한 권한을 승인한 뒤 연결을 확인하세요.</p>' +
+  if (args.feature === "drive_pick") archivePickerFlow = flow.flow;
+  dialog("Google 연결 확인", '<div class="stack"><p>Google 계정에서 필요한 권한을 승인한 뒤 연결을 확인하세요.</p>'
+    + (args.feature === "drive_pick" ? '<p class="muted">Google이 앱 접근을 직접 차단하면 해당 화면의 오류 코드를 확인하세요. Drive에서 내려받은 자료는 여기에서 로컬 파일로 가져올 수 있습니다.</p>' : "") +
     '<div class="actions"><a class="button primary" target="_blank" rel="noopener noreferrer" href="' +
     E(flow.url) + '">Google 권한 승인 열기 ↗</a>' + wbtn("oauth-check", "연결 확인", flow.flow) +
-    wbtn("google-manual", "앱 정보 변경", args.feature) + '</div></div>');
+    wbtn("google-manual", "앱 정보 변경", args.feature)
+    + (args.feature === "drive_pick" ? wbtn("archive-add-files", "로컬 파일·Markdown 가져오기") : "") + '</div></div>');
 }
 
 async function checkWorkspace(feature) {
@@ -163,16 +172,107 @@ function memoPage() {
     (sync.enabled ? wbtn("memo-sync", "지금 동기화") : "") + '</div>' +
     (sync.enabled ? '<small class="muted">' + E((sync.sync?.at || "첫 동기화 대기") + " · 전송 대기 " + sync.pending + "건") + '</small>' : "") +
     (sync.sync?.error ? '<p class="err">' + E(sync.sync.error) + '</p>' : "") +
-    sync.notes.map(m => wrow(m.body, m.at, m.conflicts?.length
+    sync.notes.map(m => wrow(m.body || "사진 메모", m.at, m.conflicts?.length
       ? wbtn("memo-conflict", "수정본 비교", m.message_id)
-      : wbtn("memo-edit", "수정", m.message_id) + wbtn("memo-delete", "삭제", m.message_id))).join("") +
+      : wbtn("memo-edit", "수정", m.message_id) + wbtn("memo-delete", "삭제", m.message_id))
+      + (m.photos?.length ? '<div class="actions">' + m.photos.map((photo, index) => wbtn("memo-photo", "사진 " + (index + 1), photo)).join("") + '</div>' : "")).join("") +
     (!sync.notes.length ? empty("채팅에서 저장한 메모와 직접 남긴 메모가 여기에 표시됩니다.") : "") + '</section>';
 }
-function memoEditor(m = {}) {
+async function memoEditor(m = {}) {
+  memoPhotos = (m.photos || []).map(id => ({id}));
+  memoPhotoGeneration += 1;
   dialog(m.message_id === undefined ? "메모 남기기" : "메모 수정", '<form id="ws-memo-edit" class="stack">' +
     (m.message_id !== undefined ? '<input type="hidden" name="id" value="' + E(m.message_id) + '">' : "") +
-    wtext("메모", "body", m.body, 1000, true) + wsubmit("저장") + '</form>');
+    wtext("메모", "body", m.body, 1000).replace("<textarea", "<textarea data-enter-submit") +
+    '<label>사진 첨부<input type="file" id="memo-photo-input" accept="image/png,image/jpeg,image/webp" multiple></label>' +
+    '<small class="muted">사진을 붙여넣거나 끌어다 놓을 수 있습니다. 최대 3장 · Enter 저장 · Shift+Enter 줄바꿈</small>' +
+    '<div id="memo-photo-preview" class="desk-photo-grid"></div><p id="memo-photo-status" class="muted" role="status"></p>' +
+    wsubmit("저장") + '</form>');
+  renderMemoPhotos();
+  const generation = memoPhotoGeneration;
+  for (const photo of memoPhotos) {
+    try {
+      const file = await api("memo.photo", {id:photo.id});
+      if (memoPhotoGeneration !== generation) return;
+      photo.preview = memoPhotoUrl(file);
+      renderMemoPhotos();
+    } catch (err) {
+      if (memoPhotoGeneration === generation && $("#memo-photo-status")) $("#memo-photo-status").textContent = err.message;
+    }
+  }
 }
+
+function memoPhotoUrl(file) {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.mime)) throw Error("지원하지 않는 사진입니다.");
+  return "data:" + file.mime + ";base64," + file.content;
+}
+function renderMemoPhotos() {
+  const preview = $("#memo-photo-preview");
+  if (!preview) return;
+  preview.innerHTML = memoPhotos.map((photo, i) => '<figure>'
+    + (photo.preview ? '<img src="' + E(photo.preview) + '" alt="첨부 사진 ' + (i + 1) + '">' : "")
+    + wbtn("memo-remove-photo", "사진 " + (i + 1) + " 제거", i) + '</figure>').join("");
+}
+async function prepareMemoPhoto(file) {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type) || file.size > 20_000_000)
+    throw Error("20 MB 이하의 PNG, JPEG 또는 WebP 사진을 선택해 주세요.");
+  const bitmap = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement("canvas");
+    const start = Math.min(1, 1800 / Math.max(bitmap.width, bitmap.height));
+    let preview;
+    for (const step of [1, 0.75, 0.5, 0.33]) {
+      canvas.width = Math.max(1, Math.round(bitmap.width * start * step));
+      canvas.height = Math.max(1, Math.round(bitmap.height * start * step));
+      canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      preview = canvas.toDataURL(step === 1 ? file.type : "image/jpeg", 0.85);
+      if (preview.length < 500000) return {preview, content:preview.split(",")[1]};
+    }
+    throw Error("사진 크기가 큽니다. 크기를 줄여 다시 선택해 주세요.");
+  } finally {
+    bitmap.close();
+  }
+}
+async function addMemoPhotos(files) {
+  const form = $("#ws-memo-edit"), status = $("#memo-photo-status");
+  if (!form || !status || !files.length) return;
+  const generation = memoPhotoGeneration, submit = form.querySelector("[type=submit]");
+  if (submit.disabled) return;
+  if (files.length + memoPhotos.length > 3) {
+    status.textContent = "사진은 최대 3장까지 첨부할 수 있습니다.";
+    return;
+  }
+  submit.disabled = true;
+  status.textContent = "사진을 준비하고 있습니다.";
+  try {
+    const items = await Promise.all([...files].map(prepareMemoPhoto));
+    if (form.isConnected && generation === memoPhotoGeneration) {
+      memoPhotos.push(...items);
+      renderMemoPhotos();
+      status.textContent = "";
+    }
+  } catch (err) {
+    if (form.isConnected) status.textContent = err.message || "사진을 열 수 없습니다.";
+  } finally {
+    submit.disabled = false;
+  }
+}
+document.addEventListener("change", e => {
+  if (e.target.id !== "memo-photo-input") return;
+  const files = [...e.target.files];
+  e.target.value = "";
+  void addMemoPhotos(files);
+});
+document.addEventListener("paste", e => {
+  if (!$("#ws-memo-edit")) return;
+  const files = [...e.clipboardData.files].filter(file => file.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); void addMemoPhotos(files); }
+});
+for (const event of ["dragover", "drop"]) document.addEventListener(event, e => {
+  if (!e.target.closest("#ws-memo-edit") || !e.dataTransfer.types.includes("Files")) return;
+  e.preventDefault();
+  if (event === "drop") void addMemoPhotos(e.dataTransfer.files);
+});
 
 function drivePage() {
   return heading("Google Drive", '<div class="actions">' + wbtn("drive-local", "로컬 파일로 작성") +
@@ -281,7 +381,8 @@ function archiveDetail(row) {
       '</summary><p class="note">' + E(r.question) + '</p><p class="note">' + E(r.answer) + '</p></details>').join("") + '</details>' +
     (row.notes.length ? '<details><summary>후속 질의·답변 ' + row.notes.length + '건</summary>' +
       row.notes.map(n => '<p class="note">' + E(n.at + "\n" + n.question + "\n" + n.answer) + '</p>').join("") + '</details>' : "") +
-    '<details open><summary>연결된 자문</summary>' + relationGraph(row) + '</details></div>');
+    '<details open><summary>연결된 자문</summary>' + relationGraph(row) + '</details>'
+    + '<div class="actions">' + btn("desk-case", "자문 업무 카드", "secondary", row.id) + '</div></div>');
 }
 function archiveDriveRows(result, related = false) {
   return (related && result.query ? '<p class="muted">검색어 · ' + E(result.query) + '</p>' : "") +
@@ -296,11 +397,22 @@ function archiveDriveRows(result, related = false) {
     }).join("") : empty("검색 조건에 맞는 Drive 문서가 없습니다."));
 }
 function archiveDriveDialog() {
-  if (!data.google?.drive) return workspaceConnect("drive");
-  return dialog("Drive 자문 파일 찾기", '<form id="ws-archive-drive-search" class="stack">' +
+  return dialog("자문 자료 가져오기", '<div class="stack"><div class="actions">'
+    + wbtn("archive-drive-pick", "Google Drive에서 파일 선택", "", "primary")
+    + wbtn("archive-add-files", "로컬 파일·Markdown 가져오기")
+    + (!data.google?.drive ? wbtn("connect", "Drive 전체 검색 연결", "drive") : "") + '</div>'
+    + (data.google?.drive ? '<details ' + (archiveDriveResult ? "open" : "") + '><summary>Drive 전체 검색</summary><form id="ws-archive-drive-search" class="stack space">' +
     wfield("파일 이름 또는 키워드 · 비우면 최근 파일", "query", archiveDriveQuery, "search", 'maxlength="140"') +
     '<div class="actions">' + wsubmit("Drive에서 검색") + '</div></form>' +
-    '<div class="stack space">' + (archiveDriveResult ? archiveDriveRows(archiveDriveResult) : "") + '</div>');
+    '<div class="stack space">' + (archiveDriveResult ? archiveDriveRows(archiveDriveResult) : "") + '</div></details>' : "") + '</div>');
+}
+
+function pickedArchiveDialog(rows) {
+  return dialog("Drive에서 선택한 자문 자료", '<div class="stack">' + rows.map(file => wrow(file.name,
+    file.available ? "선택한 파일" : "파일 형식 또는 다운로드 권한 확인 필요",
+    file.available ? wbtn("archive-picked-copy", "보관함에 가져오기", file.id)
+      + (file.native ? wbtn("archive-picked-pdf", "PDF로 가져오기", file.id) : "") : ""
+  )).join("") + wbtn("archive-add-files", "로컬 파일·Markdown 가져오기") + '</div>');
 }
 async function archiveImportFiles(files) {
   const created = [];
@@ -382,8 +494,14 @@ async function workspaceAction(action, id) {
       const result = await api("google.progress", {flow:id});
       if (result.status === "connected") {
         await refresh();
+        if (result.feature === "drive_pick") {
+          archivePickerFlow = id;
+          return pickedArchiveDialog((await api("archive.drive.picked", {flow:id})).files);
+        }
         return checkWorkspace(result.feature);
       } else if (["failed", "expired"].includes(result.status)) {
+        if (id === archivePickerFlow) return dialog("Google Drive 연결 확인", '<div class="stack"><p>' + E(result.message || "파일 선택 요청이 만료되었습니다.") + '</p>'
+          + wbtn("google-manual", "Google 앱 설정 확인", "drive_pick") + wbtn("archive-add-files", "로컬 파일·Markdown 가져오기") + '</div>');
         throw Error(result.message || "연결 요청을 다시 시작해 주세요.");
       } else toast("Google 계정에서 동의를 마친 뒤 다시 확인해 주세요.");
       return;
@@ -402,7 +520,18 @@ async function workspaceAction(action, id) {
     }
     case "digest": return digestDialog();
     case "memo-add": return memoEditor();
-    case "memo-edit": return memoEditor(memoData.notes.find(r => String(r.message_id) === id));
+    case "memo-edit": {
+      const current = await api("memo.list");
+      memoData = current;
+      const row = current.notes.find(r => String(r.message_id) === id);
+      if (!row) throw Error("메모를 찾을 수 없습니다.");
+      return memoEditor(row);
+    }
+    case "memo-remove-photo": memoPhotos.splice(Number(id), 1); return renderMemoPhotos();
+    case "memo-photo": {
+      const src = memoPhotoUrl(await api("memo.photo", {id}));
+      return dialog("메모 사진", '<img class="desk-photo-full" src="' + E(src) + '" alt="메모 첨부 사진">');
+    }
     case "memo-delete":
       return dialog("메모 삭제", '<p>삭제한 메모는 연결한 내 PC에도 반영됩니다.</p>' +
         wbtn("memo-delete-confirm", "삭제", id, "danger"));
@@ -457,12 +586,16 @@ async function workspaceAction(action, id) {
       archiveDriveResult = undefined;
       archiveDriveQuery = "";
       return archiveDriveDialog();
+    case "archive-drive-pick": return workspaceConnect("drive_pick");
     case "archive-drive-copy":
     case "archive-drive-pdf":
+    case "archive-picked-copy":
+    case "archive-picked-pdf":
       return dialog("Drive 파일 가져오기", '<form id="ws-archive-drive-import" class="stack">' +
+        (action.startsWith("archive-picked-") ? '<input type="hidden" name="picker" value="' + E(archivePickerFlow) + '">' : "") +
         '<input type="hidden" name="id" value="' + E(id) + '"><input type="hidden" name="pdf" value="' +
-        (action === "archive-drive-pdf" ? "1" : "0") + '"><p>선택한 ' +
-        (action === "archive-drive-pdf" ? "Google 문서를 PDF로 변환해" : "Drive 파일을") +
+        (action.endsWith("-pdf") ? "1" : "0") + '"><p>선택한 ' +
+        (action.endsWith("-pdf") ? "Google 문서를 PDF로 변환해" : "Drive 파일을") +
         ' 이 PC의 보관함에 저장합니다.</p>' + wsubmit("보관함에 가져오기") + '</form>');
     case "archive-markdown": {
       return dialog("Markdown 내보내기", '<form id="ws-archive-markdown" class="stack">' +
@@ -519,7 +652,8 @@ async function workspaceAction(action, id) {
 }
 
 async function workspaceSubmit(form, d) {
-  switch (form.getAttribute("id")) {
+  const formId = form.getAttribute("id");
+  switch (formId) {
     case "ws-google": return startWorkspaceApproval(d);
     case "ws-calendar-settings":
       await api("calendar.configure", d);
@@ -541,7 +675,11 @@ async function workspaceSubmit(form, d) {
     case "ws-memo-conflict": {
       const row = memoData?.notes.find(m => String(m.message_id) === d.id);
       const heads = row?.conflicts?.map(r => r.id) || [];
-      await api(d.remove ? "memo.delete" : "memo.update", {...d, heads, expected_heads:row?.heads});
+      const attachments = formId === "ws-memo-edit" ? {
+        photos:memoPhotos.filter(photo => photo.content).map(photo => photo.content),
+        keep_photos:memoPhotos.filter(photo => photo.id).map(photo => photo.id),
+      } : {};
+      await api(d.remove ? "memo.delete" : "memo.update", {...d, ...attachments, heads, expected_heads:row?.heads});
       closeDialog();
       return loadMemos();
     }
@@ -579,7 +717,7 @@ async function workspaceSubmit(form, d) {
       archiveDriveResult = await api("archive.drive.search", {query:d.query});
       return archiveDriveDialog();
     case "ws-archive-drive-import": {
-      const result = await api("archive.drive.import", {id:d.id, pdf:d.pdf === "1", confirmed:true});
+      const result = await api("archive.drive.import", {id:d.id, pdf:d.pdf === "1", picker:d.picker, confirmed:true});
       if (view === "archive") await loadArchive({});
       toast(result.created ? "Drive 파일을 가져왔습니다." : "이미 보관한 파일입니다.");
       return archiveDetail(await api("archive.get", {id:result.id}));

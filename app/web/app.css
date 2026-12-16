@@ -496,9 +496,22 @@ input[type="checkbox"] {
   background: var(--card);
   box-shadow: var(--shadow);
 }
-.composer input {
+.composer :is(input, textarea) {
   border: 0;
 }
+.composer textarea {
+  resize: none;
+  min-height: 36px;
+  max-height: 116px;
+  field-sizing: content;
+}
+.composer .send { flex-shrink: 0; }
+.desk-photo-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+.desk-photo-grid figure { margin: 0; display: grid; gap: 4px; }
+.desk-photo-grid img { width: 104px; height: 78px; object-fit: contain; background: var(--surface); border-radius: 7px; }
+.desk-photo-full { max-width: 100%; max-height: 68vh; object-fit: contain; }
+.desk-list .item { gap: 12px; flex-wrap: wrap; }
+.desk-review-source { max-height: 40vh; overflow: auto; }
 .send {
   border-radius: 50%;
   height: 35px;

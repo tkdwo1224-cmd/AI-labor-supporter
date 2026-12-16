@@ -466,6 +466,16 @@ class Connections:
                     continue
                 raise
             latest = msg[-1]
+            recent_headers = {h["name"].lower(): h.get("value", "") for h in latest["payload"].get("headers", [])}
+            incoming = 0
+            for message in msg:
+                labels = set(message.get("labelIds", []))
+                headers = {h["name"].lower(): h.get("value", "") for h in message["payload"].get("headers", [])}
+                if (not labels.intersection({"SENT", "DRAFT", "SPAM", "TRASH"})
+                        and (headers.get("auto-submitted") or "no").lower() == "no"
+                        and headers.get("precedence", "").lower() not in ("bulk", "list", "junk")
+                        and profile["emailAddress"].lower() not in headers.get("from", "").lower()):
+                    incoming = max(incoming, int(message["internalDate"]))
             title = next(
                 (
                     x["value"]
@@ -488,6 +498,9 @@ class Connections:
                     title=title,
                     body=body[-15000:],
                     updated=dt,
+                    context=(account, recent_headers.get("to" if "SENT" in latest.get("labelIds", []) else "from", "")[:300],
+                             int(latest["internalDate"]),
+                             incoming, gmail_text(latest["payload"])[:4000]),
                     origin="https://mail.google.com/mail/u/"
                     + quote(profile["emailAddress"], safe="")
                     + "/#all/"
@@ -567,6 +580,7 @@ class Connections:
                         body=str(body)[:15000],
                         origin=origin,
                         updated=dt,
+                        context=("", str(m.get("From", ""))[:300], 0, 0, str(body)[:4000]),
                     )
                 )
                 last = int(uid)

@@ -23,6 +23,28 @@ def revision_id():
     return uuid.uuid4().hex
 
 
+PHOTO_LIMIT = 380_000
+PHOTO_COUNT = 3
+
+
+def photo_data(value):
+    if not isinstance(value, str) or len(value) > PHOTO_LIMIT * 4 // 3 + 4:
+        raise ValueError("사진 크기를 줄여 다시 첨부해 주세요.")
+    try:
+        raw = base64.b64decode(value, validate=True)
+    except ValueError:
+        raise ValueError("사진 파일을 읽을 수 없습니다.") from None
+    if len(raw) > PHOTO_LIMIT:
+        raise ValueError("사진 크기를 줄여 다시 첨부해 주세요.")
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png", raw
+    if raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"):
+        return "image/jpeg", raw
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp", raw
+    raise ValueError("PNG, JPEG 또는 WebP 사진을 선택해 주세요.")
+
+
 class PersonalMemos:
     def __init__(self, store, vault, google):
         self.store, self.vault, self.google = store, vault, google
@@ -38,6 +60,9 @@ class PersonalMemos:
                     id TEXT PRIMARY KEY, memo TEXT NOT NULL, payload BLOB NOT NULL,
                     remote TEXT NOT NULL DEFAULT '', uploaded INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS personal_memo_history ON personal_memo_revisions(memo);
+                CREATE TABLE IF NOT EXISTS memo_photos(
+                    id TEXT PRIMARY KEY, memo TEXT NOT NULL, mime TEXT NOT NULL, content BLOB NOT NULL);
+                CREATE INDEX IF NOT EXISTS memo_photos_memo ON memo_photos(memo);
             """)
             db.execute("BEGIN IMMEDIATE")
             for row in db.execute("""SELECT * FROM memos WHERE message_id NOT IN
@@ -76,20 +101,31 @@ class PersonalMemos:
             db.execute("INSERT INTO personal_memo_map VALUES(?,?)", (memo, ident))
         heads = self.heads(db, memo)
         visible = next((r for r in heads if r["body"] is not None), None)
-        if visible:
+        has_photo = db.execute("SELECT 1 FROM memo_photos WHERE memo=?", (memo,)).fetchone()
+        if visible and (visible["body"] or has_photo):
             db.execute("INSERT OR REPLACE INTO memos VALUES(?,?,?)", (ident, visible["body"], visible["at"]))
         else:
             db.execute("DELETE FROM memos WHERE message_id=?", (ident,))
+            if not visible:
+                db.execute("DELETE FROM memo_photos WHERE memo=?", (memo,))
 
     def change(self, d, *, delete=False):
         body = None if delete else str(d.get("body", "")).strip()
-        if not delete and not 1 <= len(body) <= 1000:
-            raise ValueError("메모는 1~1000자로 입력해 주세요.")
+        photos = d.get("photos", [])
+        if not isinstance(photos, list) or len(photos) > PHOTO_COUNT:
+            raise ValueError("사진은 메모마다 3장까지 첨부할 수 있습니다.")
+        additions = [photo_data(value) for value in photos]
+        if not delete and len(body) > 1000:
+            raise ValueError("메모는 1000자까지 입력할 수 있습니다.")
         with self.store.db() as db:
             db.execute("BEGIN IMMEDIATE")
             ident = d.get("id")
             if ident is None and not delete:
-                return {"memo": self.from_chat(db, self.local_id(db), body, now())}
+                if not body and not additions:
+                    raise ValueError("메모나 사진을 넣어 주세요.")
+                memo = self.from_chat(db, self.local_id(db), body, now())
+                self.change_photos(db, memo, [], additions)
+                return {"memo": memo}
             row = db.execute("SELECT id FROM personal_memo_map WHERE local=?", (ident,)).fetchone()
             if not row or not db.execute("SELECT 1 FROM memos WHERE message_id=?", (ident,)).fetchone():
                 raise ValueError("삭제된 메모입니다.")
@@ -100,9 +136,34 @@ class PersonalMemos:
                 raise ValueError("이 메모가 다른 PC에서 바뀌었습니다. 최신 내용을 확인해 주세요.")
             if len(parents) > 1 and sorted(d.get("heads", [])) != parents:
                 raise ValueError("메모에 서로 다른 수정본이 있습니다. 메모 관리에서 사용할 내용을 확인해 주세요.")
+            if not delete:
+                existing = [r[0] for r in db.execute("SELECT id FROM memo_photos WHERE memo=?", (memo,))]
+                keep = d.get("keep_photos", existing)
+                if not isinstance(keep, list) or any(not isinstance(x, str) or x not in existing for x in keep):
+                    raise ValueError("메모의 사진 목록을 다시 열어 주세요.")
+                if not (body or keep or additions):
+                    raise ValueError("메모나 사진을 넣어 주세요.")
+                self.change_photos(db, memo, list(dict.fromkeys(keep)), additions)
             self.record(db, {"id": revision_id(), "memo": memo, "parents": parents, "body": body, "at": now()})
             self.project(db, memo)
             return {"memo": memo}
+
+    @staticmethod
+    def change_photos(db, memo, keep, additions):
+        if len(keep) + len(additions) > PHOTO_COUNT:
+            raise ValueError("사진은 메모마다 3장까지 첨부할 수 있습니다.")
+        for row in db.execute("SELECT id FROM memo_photos WHERE memo=?", (memo,)).fetchall():
+            if row[0] not in keep:
+                db.execute("DELETE FROM memo_photos WHERE id=?", (row[0],))
+        db.executemany("INSERT INTO memo_photos VALUES(?,?,?,?)",
+                       [(revision_id(), memo, mime, protect(raw)) for mime, raw in additions])
+
+    def photo(self, ident):
+        with self.store.db() as db:
+            row = db.execute("SELECT mime,content FROM memo_photos WHERE id=?", (ident,)).fetchone()
+        if not row:
+            raise ValueError("사진을 찾을 수 없습니다.")
+        return {"mime": row["mime"], "content": base64.b64encode(protect(row["content"], True)).decode()}
 
     def view(self):
         with self.store.db() as db:
@@ -110,7 +171,8 @@ class PersonalMemos:
             for row in db.execute("""SELECT m.*,p.id FROM memos m JOIN personal_memo_map p ON p.local=m.message_id
                                    ORDER BY at DESC,message_id DESC"""):
                 heads = self.heads(db, row["id"])
-                notes.append({**dict(row), "heads": [r["id"] for r in heads],
+                photos = [p[0] for p in db.execute("SELECT id FROM memo_photos WHERE memo=? ORDER BY rowid", (row["id"],))]
+                notes.append({**dict(row), "heads": [r["id"] for r in heads], "photos": photos,
                               "conflicts": heads if len(heads) > 1 else []})
             pending = db.execute("SELECT count(*) FROM personal_memo_revisions WHERE uploaded=0").fetchone()[0]
         info = self.vault.read().get("memo_sync", {})

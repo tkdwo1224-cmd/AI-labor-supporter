@@ -141,7 +141,8 @@ function dashboardHome() {
     <section class="dashboard-news">
     <div class="sectionhead"><h2>노동관계법령 소식</h2>${btn("news.refresh", "지금 새로고침")}</div>
     <div class="splitgrid">${feedSection(dash.news || [], "official", "공식 발표")}${feedSection(dash.news || [], "press", "언론 보도")}</div>
-    </section></div>`;
+    </section></div>
+    <div id="desk-home">${deskHome()}</div>${newsletterHome()}${legalNoticesHome()}`;
 }
 
 function memoControls(m) {

@@ -220,6 +220,114 @@ class PersonalCalendar:
             db.execute("INSERT INTO calendar_confirmations VALUES(?,?)", (request_id, json.dumps(result)))
             return result
 
+    def work_settings(self, d):
+        start, end = (str(d.get(key, "")) for key in ("start", "end"))
+        if not all(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", value) for value in (start, end)) or end <= start:
+            raise ValueError("업무 시간의 시작과 종료를 확인해 주세요.")
+        self.store.set("focus_hours", {"start": start, "end": end})
+        return {}
+
+    def busy_between(self, identity, account, calendar, start, end):
+        events = self.pages(identity, self.event_url(calendar), {
+            "timeMin": google_time(start), "timeMax": google_time(end), "singleEvents": "true",
+            "showDeleted": "false", "maxResults": 2500,
+        })
+        busy = []
+        for row in events:
+            if row.get("status") == "cancelled" or row.get("transparency") == "transparent":
+                continue
+            event = self.cache_event(row)
+            if event["end"]:
+                busy.append((datetime.fromisoformat(event["start"]), datetime.fromisoformat(event["end"])))
+        with self.store.db() as db:
+            queued = db.execute("""SELECT payload FROM calendar_changes WHERE account=? AND calendar=?
+                                    AND state='pending' AND operation IN ('create','update','upsert')""",
+                                (account, calendar))
+            for row in queued:
+                event = json.loads(row["payload"])
+                begin, finish = (event[key].get("dateTime") or event[key].get("date") for key in ("start", "end"))
+                busy.append((datetime.fromisoformat(seoul_stamp(begin)), datetime.fromisoformat(seoul_stamp(finish))))
+        return sorted(busy)
+
+    def focus_inputs(self, d):
+        task = next((row for row in self.store.tasks() if row["id"] == d.get("task") and row["status"] != "done"), None)
+        if not task:
+            raise ValueError("검토 시간을 잡을 진행 중인 업무를 선택해 주세요.")
+        try:
+            minutes = int(d.get("minutes", 60))
+        except (ValueError, TypeError):
+            minutes = 0
+        if not 15 <= minutes <= 480:
+            raise ValueError("소요 시간은 15~480분 사이로 입력해 주세요.")
+        identity, account = self.identity()
+        prefs = self.prefs()
+        if prefs.get("account") != account or not prefs.get("calendar"):
+            raise ValueError("설정에서 사용할 Google 캘린더를 선택해 주세요.")
+        current = seoul_now().replace(tzinfo=None, second=0, microsecond=0) + timedelta(minutes=1)
+        horizon = current + timedelta(days=7)
+        due = task["due"]
+        if due:
+            cutoff = datetime.fromisoformat(due)
+            if len(due) == 10:
+                cutoff += timedelta(days=1)
+            horizon = min(horizon, cutoff)
+        hours = self.store.settings().get("focus_hours", {"start": "09:00", "end": "18:00"})
+        return task, timedelta(minutes=minutes), identity, account, prefs["calendar"], current, horizon, hours
+
+    def focus_slots(self, d):
+        _, length, identity, account, calendar, current, horizon, hours = self.focus_inputs(d)
+        if current + length > horizon:
+            return {"slots": []}
+        busy = self.busy_between(identity, account, calendar, current.isoformat(), horizon.isoformat())
+        slots = []
+        day = current.date()
+        while day <= horizon.date() and len(slots) < 3:
+            if day.weekday() < 5:
+                cursor = max(current, datetime.fromisoformat(f"{day}T{hours['start']}"))
+                close = min(horizon, datetime.fromisoformat(f"{day}T{hours['end']}"))
+                for start, end in busy + [(close, close)]:
+                    if end <= cursor:
+                        if start == close:
+                            break
+                        continue
+                    gap_end = min(close, start)
+                    while cursor + length <= gap_end and len(slots) < 3:
+                        slots.append({"start": cursor.isoformat(timespec="minutes"),
+                                      "end": (cursor + length).isoformat(timespec="minutes")})
+                        cursor += length
+                    cursor = max(cursor, end)
+                    if cursor >= close or len(slots) == 3:
+                        break
+            day += timedelta(days=1)
+        return {"slots": slots}
+
+    def focus_book(self, d):
+        if d.get("confirmed") is not True:
+            raise ValueError("등록할 검토 시간을 확인해 주세요.")
+        task, length, identity, account, calendar, current, horizon, hours = self.focus_inputs(d)
+        request_id = str(d.get("request_id", ""))
+        if not re.fullmatch(r"[A-Za-z0-9_-]{12,100}", request_id):
+            raise ValueError("확인 요청을 다시 열어 주세요.")
+        with self.lock:
+            with self.store.db() as db:
+                previous = db.execute("SELECT result FROM calendar_confirmations WHERE id=?", (request_id,)).fetchone()
+            if previous:
+                return json.loads(previous[0])
+            chosen = datetime.fromisoformat(seoul_stamp(str(d.get("start", ""))))
+            end = chosen + length
+            day = chosen.date()
+            if (chosen < current or end > horizon or chosen.weekday() >= 5
+                    or chosen < datetime.fromisoformat(f"{day}T{hours['start']}")
+                    or end > datetime.fromisoformat(f"{day}T{hours['end']}")):
+                raise ValueError("시작 시간이나 마감 기한이 바뀌었습니다. 빈 시간을 다시 확인해 주세요.")
+            conflicts = self.busy_between(identity, account, calendar, chosen.isoformat(), end.isoformat())
+            if any(a < end and b > chosen for a, b in conflicts):
+                raise ValueError("그 시간에 일정이 추가되었습니다. 빈 시간을 다시 확인해 주세요.")
+            return self.submit({"confirmed": True, "request_id": request_id, "items": [{
+                "kind": "meeting", "title": ("검토 · " + task["title"])[:240],
+                "start": chosen.isoformat(), "end": end.isoformat(),
+            }]})
+
     @staticmethod
     def enqueue(db, account, calendar, ident, operation, payload, etag=""):
         db.execute("""INSERT INTO calendar_changes(id,account,calendar,event,operation,payload,etag)
@@ -371,6 +479,7 @@ class PersonalCalendar:
         local = lambda value: datetime.fromisoformat(value).astimezone(SEOUL).strftime("%Y-%m-%dT%H:%M")
         private = r.get("extendedProperties", {}).get("private", {})
         return {"id": r["id"], "title": r.get("summary") or "(제목 없음)",
+                "url": r.get("htmlLink", ""),
                 "start": start.get("date") or local(start["dateTime"]),
                 "end": end.get("date") or (local(end["dateTime"]) if end.get("dateTime") else ""),
                 "all_day": bool(start.get("date")), "etag": r.get("etag"),

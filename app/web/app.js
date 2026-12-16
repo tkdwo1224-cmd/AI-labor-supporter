@@ -152,6 +152,7 @@ async function refresh(force = true) {
   if (!force && view === "settings" && !formDirty && !$("#dialog").open) {
     const folder = document.querySelector('[name="search_folder"]');
     if (folder) folder.value = latest.settings.search_folder || "";
+    if ($("#hotkey-status")) $("#hotkey-status").textContent = hotkeyStatus();
   }
   if (force || previousState !== serial) {
     previousState = serial;
@@ -164,6 +165,7 @@ async function refresh(force = true) {
     )
       render();
   }
+  if (!force && view === "home" && !$("#dialog").open && !working) refreshDesk().catch(() => {});
   if (!force && view === "memos" && !working && !$("#dialog").open) await loadMemos();
 }
 function navigate(id) {
@@ -183,6 +185,7 @@ function navigate(id) {
   }
   if (id === "memos") loadMemos().catch(errorMsg);
   if (id === "archive") loadArchive().catch(errorMsg);
+  if (id === "home") refreshDesk().catch(errorMsg);
 }
 function heading(title, actions = "") {
   return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
@@ -364,7 +367,7 @@ function settings() {
         ["desk", "하루 데스크"],
       ],
       s.theme || "lounge",
-    )}</select></label></div><label class="inline"><input type="checkbox" name="motion" ${s.motion !== false ? "checked" : ""}>탭 전환과 화면 효과 사용</label><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
+    )}</select></label></div><label>비서 열기 단축키<select name="hotkey">${opts(["Ctrl+Alt+Space", "Ctrl+Alt+H", "Ctrl+Shift+Space", "Ctrl+Shift+H", "off"].map(key => [key, key === "off" ? "사용 안 함" : key]), s.hotkey || "Ctrl+Alt+Space")}</select></label><small class="muted" id="hotkey-status" role="status">${E(hotkeyStatus())}</small><label class="inline"><input type="checkbox" name="motion" ${s.motion !== false ? "checked" : ""}>탭 전환과 화면 효과 사용</label><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
       [
         ["Codex", "Codex CLI"],
         ["Claude", "Claude API"],
@@ -425,7 +428,7 @@ function render() {
     chat,
     search,
     tools: toolsPage,
-    settings: () => settings() + workspaceSettings(),
+    settings: () => settings() + workspaceSettings() + deskSettings(),
     archive: archivePage,
     memos: memoPage,
     drive: drivePage,
@@ -433,7 +436,7 @@ function render() {
   const input = $("#ask");
   const draft = input ? input.value : "";
   $("#composer").innerHTML = ["home", "chat"].includes(view)
-    ? `<form id="askform" class="composer"><span>${icon("chat")}</span><input id="ask" aria-label="메시지" placeholder="비서에게 물어보세요" autocomplete="off" value="${E(draft)}"><button class="send" aria-label="보내기" ${chatPending ? "disabled" : ""}>↑</button></form>`
+    ? `<form id="askform" class="composer"><span>${icon("chat")}</span><textarea id="ask" rows="1" aria-label="메시지" placeholder="비서에게 물어보세요" data-enter-submit>${E(draft)}</textarea><button class="send" aria-label="보내기" ${chatPending ? "disabled" : ""}>↑</button></form>`
     : "";
   bindDrop();
 }
@@ -452,6 +455,8 @@ function taskDialog(t = {}) {
   mobileTaskLabel(t);
 }
 function mobileTaskLabel(t) {
+  if (t.id && t.status !== "done") $("#taskform .actions").insertAdjacentHTML("beforeend",
+    btn("desk-focus", "검토 시간 추천", "secondary", t.id));
   if (data.calendar?.settings?.deadlines || data.mobile_labels?.[t.id]) {
     $("#taskform .actions").insertAdjacentHTML("beforebegin", wfield(
       "휴대전화 마감 알림 표시 제목 · 선택", "mobile_label",
@@ -698,7 +703,7 @@ async function showItem(id) {
     ${r.summary ? `<h3 class="space">AI 요약</h3><p class="note">${E(r.summary)}</p>
       <details class="space"><summary>가져온 본문 보기</summary>${body}</details>` : body}
     ${title ? `<h3>일정·업무 제안</h3><p class="note">${E([title, due && relativeDate(due)].filter(Boolean).join(" · "))}</p>` : ""}
-    <div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}</div>`,
+    <div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}${r.provider !== "Notion" ? btn("desk-track", "회신 추적", "secondary", id) : ""}</div>`,
   );
 }
 function localISO(d) {
@@ -712,7 +717,8 @@ document.addEventListener("click", async (ev) => {
     t = data?.tasks.find((x) => x.id === id);
   b.disabled = true;
   try {
-    if (a.startsWith("ws-")) await workspaceAction(a.slice(3), id);
+    if (a.startsWith("desk-")) await deskAction(a.slice(5), id, b);
+    else if (a.startsWith("ws-")) await workspaceAction(a.slice(3), id);
     else if (a === "chat-new") await switchChat();
     else if (a === "chat-save") {
       dialog("대화 저장", `<p>현재 대화의 질문과 답변 전체를 이 PC에 Markdown 파일로 저장합니다.</p>
@@ -787,8 +793,7 @@ document.addEventListener("click", async (ev) => {
       memoList();
     }
     else if (a === "memo-edit") {
-      const memo = data.memos.find(m => String(m.message_id) === id);
-      if (memo) dialog("메모 수정", `<form id="memoform" class="stack"><input type="hidden" name="id" value="${E(id)}"><label for="memo-body">업무 메모</label><textarea id="memo-body" name="body" required maxlength="1000">${E(memo.body)}</textarea><button class="primary">저장</button></form>`);
+      await workspaceAction("memo-edit", id);
     } else if (a === "memo-delete") {
       const inList = Boolean($("#dialog[open] #memo-list"));
       await api("memo.delete", { id });
@@ -992,7 +997,12 @@ document.addEventListener("input", (e) => {
   if (e.target.matches("#advisor-quick textarea[name=question]")) quickQuestion = e.target.value;
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.isComposing && e.target.id === "notion-query") {
+  if (e.key !== "Enter" || e.isComposing || e.keyCode === 229 || e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.target.matches?.("[data-enter-submit]")) {
+    e.preventDefault();
+    const form = e.target.form, submit = form?.querySelector("button[type=submit],button:not([type])");
+    if (!e.repeat && submit && !submit.disabled) form.requestSubmit(submit);
+  } else if (e.target.id === "notion-query") {
     e.preventDefault();
     e.target.form.querySelector('[data-act="notion-discover"]').click();
   }
@@ -1017,6 +1027,10 @@ document.addEventListener("submit", async (e) => {
       await workspaceSubmit(f, d);
       return;
     }
+    if (formId.startsWith("desk-")) {
+      await deskSubmit(f, d, b);
+      return;
+    }
     if (formId.startsWith("adlibrary-")) {
       await submitAdvisoryLibrary(f, d);
       return;
@@ -1024,12 +1038,6 @@ document.addEventListener("submit", async (e) => {
     if (formId.startsWith("advisor-")) {
       await submitAdvice(f, d);
       return;
-    }
-    if (formId === "memoform") {
-      await api("memo.update", d);
-      await refresh();
-      closeDialog();
-      toast("메모를 수정했습니다.");
     }
     if (formId === "taskform") {
       if (!d.id) delete d.id;
@@ -1138,6 +1146,7 @@ document.addEventListener("submit", async (e) => {
 refresh()
   .then(() => {
     if (view === "advisory") loadAdvice();
+    if (view === "home") refreshDesk().catch(errorMsg);
     if (view === "memos") loadMemos();
     if (view === "archive") loadArchive();
   })

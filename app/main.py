@@ -32,6 +32,8 @@ from legal_sources import RESEARCH_SITES, official_link
 import search_files
 from storage import Store, now
 import updates
+from work_desk import WorkDesk
+from personal_news import LegalWatch, Newsletter
 
 HERE = Path(__file__).resolve().parent
 
@@ -44,6 +46,7 @@ def version_value(name):
 VERSION = version_value("VERSION")
 DISPLAY_VERSION = version_value("DISPLAY_VERSION")
 DEFAULT_THEME = "lounge"
+HOTKEYS = ("Ctrl+Alt+Space", "Ctrl+Alt+H", "Ctrl+Shift+Space", "Ctrl+Shift+H", "off")
 
 
 def backup_contents(db):
@@ -69,6 +72,16 @@ def backup_contents(db):
                 else:
                     counts[table] += 1
         unreadable[table] = skipped
+    counts["memo_photos"] = 0
+    unreadable["memo_photos"] = []
+    if "memo_photos" in names:
+        for ident, content in db.execute("SELECT id,content FROM memo_photos"):
+            try:
+                protect(content, decrypt=True)
+            except ValueError:
+                unreadable["memo_photos"].append(ident)
+            else:
+                counts["memo_photos"] += 1
     counts["unreadable"] = sum(len(ids) for ids in unreadable.values())
     return counts, unreadable
 
@@ -89,6 +102,9 @@ class App:
         self.dashboard = Dashboard(self.store)
         self.advisory = Advisory(self.store, self.conn.vault)
         self.archive = AdvisoryArchive(self.advisory)
+        self.desk = WorkDesk(self.store, self.archive)
+        self.newsletter = Newsletter(self.store, self.conn)
+        self.legal_watch = LegalWatch(self.store, self.conn.vault)
         self.advisory.archive = self.archive
         self.pending = {}
         self.petter = queue.Queue()
@@ -101,6 +117,7 @@ class App:
         self.update_lock = threading.Lock()
         self.tool_lock = threading.Lock()
         self.navigation = {}
+        self.hotkey_status = {}
         self.busy = 0
         failed = Path(folder) / "failed-release.txt"
         if failed.exists():
@@ -119,6 +136,10 @@ class App:
         return {
             "version": VERSION,
             "display_version": DISPLAY_VERSION,
+            "hotkey_status": self.hotkey_status,
+            "newsletter": self.newsletter.view(),
+            "legal_watch": self.legal_watch.view(),
+            "focus_hours": opts.get("focus_hours", {"start": "09:00", "end": "18:00"}),
             "tasks": tasks,
             "dashboard": self.dashboard.view(tasks),
             "memos": self.store.listing("memos"),
@@ -186,6 +207,7 @@ class App:
         next_sync = time.monotonic() + 90
         next_tools = time.monotonic() + 15
         next_personal = time.monotonic() + 20
+        next_reading = time.monotonic() + 60
         while True:
             time.sleep(15)
             try:
@@ -231,8 +253,23 @@ class App:
                     finally:
                         with self.lock:
                             self.busy -= 1
+                if time.monotonic() >= next_reading:
+                    next_reading = time.monotonic() + 300
+                    threading.Thread(target=self.refresh_reading, daemon=True).start()
             except Exception:
                 continue
+
+    def refresh_reading(self):
+        with self.lock:
+            if (self.ready_update or {}).get("state") == "applying":
+                return
+            self.busy += 1
+        try:
+            self.newsletter.refresh()
+            self.legal_watch.refresh()
+        finally:
+            with self.lock:
+                self.busy -= 1
 
     def tool_context(self, include_inbox):
         if not include_inbox:
@@ -362,6 +399,8 @@ class App:
                                (ident, protect(json.dumps(row, ensure_ascii=False).encode())))
             if memo:
                 self.memos.from_chat(db, user_id, memo, now())
+            if not private:
+                self.desk.capture_chat(db, user_id, text, now(), action, memo)
             if token:
                 db.execute("INSERT INTO chat_requests VALUES(?,?,?,?,?)",
                            (token, user_id, reply_id, json.dumps(None if private else action), tool or ""))
@@ -668,9 +707,26 @@ class App:
             "calendar.configure": lambda: self.calendar.configure(d),
             "calendar.sync": self.calendar.sync,
             "calendar.submit": lambda: self.calendar.submit(d),
+            "calendar.focus.hours": lambda: self.calendar.work_settings(d),
+            "calendar.focus.slots": lambda: self.calendar.focus_slots(d),
+            "calendar.focus.book": lambda: self.calendar.focus_book(d),
+            "newsletter.pages": lambda: self.newsletter.options(str(d.get("query", ""))[:180]),
+            "newsletter.save": lambda: self.newsletter.configure(d),
+            "newsletter.refresh": lambda: self.newsletter.refresh(force=True),
+            "legal.watch": lambda: self.legal_watch.configure(d),
+            "legal.watch.refresh": lambda: self.legal_watch.refresh(force=True),
             "memo.list": self.memos.view,
+            "memo.photo": lambda: self.memos.photo(d.get("id")),
             "memo.setup": lambda: self.memos.setup(d),
             "memo.sync": self.memos.sync,
+            "desk.view": self.desk.view,
+            "desk.rules": lambda: self.desk.configure(d),
+            "desk.decide": lambda: self.desk.decide(d),
+            "desk.track": lambda: self.desk.track(d),
+            "desk.followup": lambda: self.desk.followup(d),
+            "desk.links": lambda: self.desk.links(d.get("case")),
+            "desk.link": lambda: self.desk.case_link(d),
+            "desk.chat_source": lambda: self.desk.chat_source(d.get("id")),
             "drive.search": lambda: self.drive.query(d),
             "drive.read": lambda: self.drive.read(d),
             "drive.local": lambda: self.drive.local_read(d),
@@ -690,6 +746,7 @@ class App:
             "archive.document.original": lambda: archive_file_response(self.archive.original(d.get("id"))),
             "archive.markdown": lambda: archive_file_response(self.archive.markdown(d)),
             "archive.drive.search": lambda: self.drive.query({**d, "archive": True}),
+            "archive.drive.picked": lambda: self.drive.archive_picked(d.get("flow")),
             "archive.drive.import": lambda: self.archive_drive_import(d),
             "archive.drive.upload": lambda: self.archive_drive_upload(d),
         }
@@ -706,7 +763,7 @@ class App:
         elif op == "chat":
             return self.chat(d)
         elif op == "settings":
-            for k in ("browser", "theme", "motion", "search_folder", "file_contents", "engine"):
+            for k in ("browser", "theme", "motion", "hotkey", "search_folder", "file_contents", "engine"):
                 if k not in d:
                     continue
                 v = d[k]
@@ -722,6 +779,7 @@ class App:
                     not in {
                         "browser": ["edge", "chrome"],
                         "theme": [DEFAULT_THEME, "cobalt", "midnight", "codex", "dark", "desk"],
+                        "hotkey": HOTKEYS,
                         "engine": ["Codex", "Claude"],
                     }[k]
                 ):
@@ -871,6 +929,13 @@ class App:
             self.petter.put(command)
         elif op == "native.popup_browser":
             return {"browser": s.settings().get("browser")}
+        elif op == "native.hotkey":
+            if d.get("choice") == s.settings().get("hotkey", HOTKEYS[0]):
+                self.hotkey_status = {k: d.get(k) for k in ("choice", "registered", "has_active")}
+            return {}
+        elif op == "native.desk_ack":
+            self.legal_watch.ack(d.get("laws"))
+            return self.desk.ack(d)
         elif op == "native.poll":
             try:
                 cmd = self.petter.get_nowait()
@@ -893,12 +958,14 @@ class App:
                 "command": cmd,
                 "alerts": s.alerts(),
                 "daily": self.daily_reminder(settings),
+                "desk_notices": {**self.desk.notices(), "laws": self.legal_watch.alerts()},
                 "notes": notes,
                 "shortcuts": [
                     t for t in s.listing("tools") if t["enabled"] and t["pet"]
                 ],
                 "browser": settings.get("browser", "edge"),
                 "theme": settings.get("theme", DEFAULT_THEME),
+                "hotkey": settings.get("hotkey", HOTKEYS[0]),
             }
         elif op == "native.research_result":
             with self.lock:
@@ -956,6 +1023,7 @@ class App:
                 self.calendar.load_schema()
                 self.memos.load_schema()
                 self.archive.load_schema()
+                self.desk.load_schema()
         else:
             raise ValueError("지원하지 않는 요청입니다.")
         return {"ok": True}
@@ -1026,7 +1094,8 @@ def run():
             if u.path == "/oauth/workspace":
                 qs = parse_qs(u.query)
                 try:
-                    app.google.callback(qs.get("state", [""])[0], qs.get("code", [""])[0])
+                    app.google.callback(qs.get("state", [""])[0], qs.get("code", [""])[0],
+                                        error=qs.get("error", [""])[0], picked=qs.get("picked_file_ids", [""])[0])
                     message = "Google 연결을 완료했습니다. 하루 비서에서 연결을 확인하세요."
                 except ValueError as exc:
                     message = str(exc)
@@ -1039,6 +1108,7 @@ def run():
                 "/dashboard.js": "dashboard.js",
                 "/personal.js": "personal.js",
                 "/overview.js": "overview.js",
+                "/work-desk.js": "work-desk.js",
                 "/haru-digest.gs": "haru-digest.gs",
                 "/haru-digest-manifest.json": "haru-digest-manifest.json",
                 "/haru.png": "haru.png",

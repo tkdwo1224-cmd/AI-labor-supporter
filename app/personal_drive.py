@@ -96,21 +96,37 @@ class PersonalDrive:
 
     def archive_download(self, d):
         ident = file_id(d.get("id"))
-        identity = self.google.identity("drive")
-        row = self.meta(identity, ident)
+        feature = "drive_pick" if d.get("picker") else "drive"
+        if feature == "drive_pick" and ident not in self.google.picked_files(d["picker"]):
+            raise ValueError("Google Drive에서 선택한 파일을 확인해 주세요.")
+        identity = self.google.identity(feature)
+        row = self.meta(identity, ident, feature)
         if not self.archive_allowed(row) or row.get("capabilities", {}).get("canDownload") is False:
             raise ValueError("선택한 파일의 형식 또는 다운로드 권한을 확인해 주세요.")
         url = DRIVE + "/files/" + quote(ident, safe="")
         if row.get("mimeType") in NATIVE:
             extension = ".pdf" if d.get("pdf") is True else NATIVE[row["mimeType"]]
             name = filename(row["name"][:190] + extension)
-            raw = self.google.call("drive", url + "/export", identity=identity,
+            raw = self.google.call(feature, url + "/export", identity=identity,
                                    params={"mimeType": MIME[extension]}, binary=True, limit=MAX_ORIGINAL)
         else:
             name = filename(row["name"])
-            raw = self.google.call("drive", url, identity=identity,
+            raw = self.google.call(feature, url, identity=identity,
                                    params={"alt": "media", "supportsAllDrives": "true"}, binary=True, limit=MAX_ORIGINAL)
         return name, raw
+
+    def archive_picked(self, flow):
+        result = []
+        identity = self.google.identity("drive_pick")
+        for ident in self.google.picked_files(flow):
+            try:
+                row = self.meta(identity, ident, "drive_pick")
+                result.append({"id": ident, "name": row.get("name", "Drive 파일"),
+                               "native": row.get("mimeType") in NATIVE,
+                               "available": self.archive_allowed(row) and row.get("capabilities", {}).get("canDownload") is not False})
+            except ValueError:
+                result.append({"id": ident, "name": "Drive 파일", "available": False})
+        return {"files": result}
 
     def archive_upload(self, name, raw):
         if not 0 < len(raw) <= MAX_ORIGINAL:
@@ -148,8 +164,8 @@ class PersonalDrive:
         return self.google.call("drive_write", session, method="PUT", identity=identity, body=raw, content_type=mime,
                                 headers={"Content-Range": f"bytes 0-{len(raw)-1}/{len(raw)}"})
 
-    def meta(self, identity, ident):
-        return self.google.call("drive", DRIVE + "/files/" + quote(file_id(ident), safe=""),
+    def meta(self, identity, ident, feature="drive"):
+        return self.google.call(feature, DRIVE + "/files/" + quote(file_id(ident), safe=""),
                                 identity=identity, params={"fields": FILE_FIELDS, "supportsAllDrives": "true"})
 
     def read(self, d):

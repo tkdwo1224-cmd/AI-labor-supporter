@@ -107,6 +107,14 @@ class Pet : Form
     bool wasOpened;
     ToolStripMenuItem shortcuts = new ToolStripMenuItem("내 도구");
     string shortcutState = "";
+    string notificationPage = "calendar";
+    int hotkeyId;
+    string requestedHotkey;
+    string activeHotkey;
+    [DllImport("user32.dll", SetLastError = true)]
+    static extern bool RegisterHotKey(IntPtr window, int id, uint modifiers, uint key);
+    [DllImport("user32.dll")]
+    static extern bool UnregisterHotKey(IntPtr window, int id);
     [DllImport("user32.dll")]
     static extern bool SetForegroundWindow(IntPtr w);
     [DllImport("user32.dll")]
@@ -154,7 +162,7 @@ class Pet : Form
         tray.Visible = true;
         tray.ContextMenuStrip = menu;
         tray.DoubleClick += (s, e) => Popup();
-        tray.BalloonTipClicked += (s, e) => Popup("calendar");
+        tray.BalloonTipClicked += (s, e) => Popup(notificationPage);
         MouseDown += (s, e) =>
         {
             if (e.Button != MouseButtons.Left)
@@ -200,6 +208,48 @@ class Pet : Form
             mascot.Dispose();
             poll.Dispose();
         };
+    }
+    protected override void OnHandleDestroyed(EventArgs e)
+    {
+        if (hotkeyId != 0)
+            UnregisterHotKey(Handle, hotkeyId);
+        hotkeyId = 0;
+        requestedHotkey = null;
+        activeHotkey = null;
+        base.OnHandleDestroyed(e);
+    }
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == 0x0312 && hotkeyId != 0 && message.WParam.ToInt32() == hotkeyId)
+        {
+            BeginInvoke(new Action(() => Popup()));
+            return;
+        }
+        base.WndProc(ref message);
+    }
+    void ApplyHotkey(string choice)
+    {
+        if (choice == requestedHotkey)
+            return;
+        int previous = hotkeyId;
+        bool registered = true;
+        if (choice == "off")
+            hotkeyId = 0;
+        else if (choice != activeHotkey)
+        {
+            uint modifiers = 0x4002u | (choice.Contains("Alt") ? 1u : 4u);
+            uint key = choice.EndsWith("Space") ? (uint)Keys.Space : (uint)Keys.H;
+            int next = previous == 71 ? 72 : 71;
+            registered = RegisterHotKey(Handle, next, modifiers, key);
+            if (registered) hotkeyId = next;
+        }
+        if (registered)
+        {
+            if (previous != 0 && previous != hotkeyId) UnregisterHotKey(Handle, previous);
+            activeHotkey = choice;
+        }
+        Program.Call("native.hotkey", "choice", choice, "registered", registered, "has_active", hotkeyId != 0);
+        requestedHotkey = choice;
     }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -284,6 +334,7 @@ class Pet : Form
             if (tick++ % 3 != 0)
                 return;
             var r = Program.Call("native.poll");
+            ApplyHotkey((string)r["hotkey"]);
             string next = (string)r["theme"];
             if (next != theme)
             {
@@ -320,15 +371,35 @@ class Pet : Form
             var rows = alerts.Cast<Dictionary<string, object>>().ToList();
             if (rows.Count > 0)
             {
+                notificationPage = "calendar";
                 tray.ShowBalloonTip(8000, "일정 알림 · " + rows.Count + "건",
                                     String.Join("\n", rows.Take(3).Select(x => (string)x["title"])), ToolTipIcon.Info);
                 Program.Call("native.ack", "alerts", rows);
             }
             var daily = (Dictionary<string, object>)r["daily"];
+            var desk = (Dictionary<string, object>)r["desk_notices"];
+            var followups = ((IEnumerable)desk["alerts"]).Cast<Dictionary<string, object>>().ToList();
+            var laws = ((IEnumerable)desk["laws"]).Cast<Dictionary<string, object>>().ToList();
+            var review = (Dictionary<string, object>)desk["review"];
             if (daily.ContainsKey("day") && rows.Count == 0 && notes.Count == 0)
             {
+                notificationPage = "home";
                 tray.ShowBalloonTip(9000, "하루 업무 요약", Convert.ToString(daily["text"]), ToolTipIcon.Info);
                 Program.Call("native.ack", "daily", daily["day"]);
+            }
+            else if (rows.Count == 0 && notes.Count == 0 && (followups.Count > 0 || laws.Count > 0 || review.ContainsKey("day")))
+            {
+                notificationPage = "home";
+                string text = followups.Count > 0
+                    ? String.Join("\n", followups.Take(3).Select(x => Convert.ToString(x["title"])))
+                    : laws.Count > 0
+                        ? String.Join("\n", laws.Select(x => Convert.ToString(x["title"])))
+                        : Convert.ToString(review["text"]);
+                string title = followups.Count > 0 ? "회신 확인 기한" : laws.Count > 0 ? "관심 법령 변경" : "오늘의 확인함";
+                tray.ShowBalloonTip(9000, title, text, ToolTipIcon.Info);
+                Program.Call("native.desk_ack", "alerts", followups.Select(x => x["id"]).ToArray(),
+                             "laws", followups.Count == 0 ? laws.Select(x => x["id"]).ToArray() : new object[0],
+                             "day", followups.Count == 0 && laws.Count == 0 ? review["day"] : "");
             }
             var cmd = (Dictionary<string, object>)r["command"];
             if (cmd.ContainsKey("action"))
@@ -503,8 +574,9 @@ static class Backup
                             "일정 {0}건 · 대화 {1}개 · 메모 {2}건\n수신함 자료 {3}건 · 도구 {4}개\n노무자문 {5}건 · 참고 자문 {6}건",
                             preview["tasks"], preview["messages"], preview["memos"], preview["inbox"],
                             preview["tools"], preview["advisory_cases"], preview["advisory_examples"]);
+                        summary += "\n메모 사진 " + preview["memo_photos"] + "장";
                         if (Convert.ToInt32(preview["unreadable"]) > 0)
-                            summary += "\n\n이 Windows 계정에서 읽을 수 없는 자문 또는 작성 기준 " + preview["unreadable"] + "건은 건너뜁니다.";
+                            summary += "\n\n이 Windows 계정에서 읽을 수 없는 암호화 항목 " + preview["unreadable"] + "건은 건너뜁니다.";
                         summary += "\n\n현재 데이터를 백업 시점으로 복원합니다. 계정 연결과 PC 검색 폴더는 설정에서 확인하세요.";
                         if (MessageBox.Show(owner, summary, "복원할 데이터 확인", MessageBoxButtons.YesNo,
                                             MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)

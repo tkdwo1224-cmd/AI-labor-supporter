@@ -46,6 +46,9 @@ class Store:
                 CREATE UNIQUE INDEX IF NOT EXISTS task_origin ON tasks(source) WHERE source<>'';
                 CREATE TABLE IF NOT EXISTS inbox(id TEXT PRIMARY KEY,provider TEXT,title TEXT,body TEXT,
                     origin TEXT,updated TEXT,summary TEXT DEFAULT '',suggestion TEXT DEFAULT '');
+                CREATE TABLE IF NOT EXISTS mail_context(
+                    source TEXT PRIMARY KEY, account TEXT NOT NULL, contact TEXT NOT NULL,
+                    latest_at INTEGER NOT NULL, latest_inbound INTEGER NOT NULL, latest_body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS messages({MESSAGE_FIELDS});
                 CREATE TABLE IF NOT EXISTS chat_requests(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL,
                     reply_id INTEGER NOT NULL, action TEXT NOT NULL, tool TEXT NOT NULL);
@@ -259,6 +262,9 @@ class Store:
     def record_items(self, items):
         with self.db() as c:
             for x in items:
+                if x.get("context"):
+                    c.execute("INSERT OR REPLACE INTO mail_context VALUES(?,?,?,?,?,?)",
+                              (x["id"], *x["context"]))
                 c.execute(
                     """INSERT INTO inbox(id,provider,title,body,origin,updated)
                     VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET title=excluded.title,

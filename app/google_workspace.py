@@ -24,6 +24,7 @@ SCOPES = {
     "calendar": ("calendar.events.owned", "calendar.calendarlist.readonly", "calendar.acls.readonly"),
     "drive": ("drive.readonly",),
     "drive_write": ("drive.file",),
+    "drive_pick": ("drive.file",),
     "memo": ("drive.appdata",),
 }
 API_SERVICES = (
@@ -139,10 +140,15 @@ class Google:
             raise ValueError("연결할 Google 기능을 선택해 주세요.")
         saved = self.accounts().get(feature, {})
         source = saved if d.get("use_saved") is True else self.managed_client() if d.get("managed") is True else d
+        if feature == "drive_pick" and d.get("use_saved") is True and not source:
+            accounts = self.accounts()
+            source = next((accounts[key] for key in ("drive_write", "drive", "calendar") if key in accounts), {})
         client = str(source.get("client_id", "")).strip()
         secret = str(source.get("client_secret", "")).strip()
         if feature not in SCOPES or not GMAIL_CLIENT_ID.fullmatch(client) or len(secret) > 512:
             raise ValueError("Google Cloud의 데스크톱 앱 클라이언트 정보를 확인해 주세요.")
+        if feature == "drive_pick":
+            saved = source
         state = secrets.token_urlsafe(28)
         verifier = secrets.token_urlsafe(64)
         redirect = f"http://127.0.0.1:{self.port}/oauth/workspace"
@@ -162,6 +168,8 @@ class Google:
         }
         if saved.get("email") and saved.get("client_id") == client:
             options.update(login_hint=saved["email"], prompt="consent")
+        if feature == "drive_pick":
+            options.update(prompt="consent", trigger_onepick="true")
         return {"flow": state, "url": AUTH + "?" + urlencode(options)}
 
     def progress(self, state):
@@ -169,22 +177,36 @@ class Google:
             row = self.flows.get(state)
             if not row or row["expires"] <= time.monotonic():
                 return {"status": "expired"}
-            return {k: row[k] for k in ("status", "message", "feature") if k in row}
+            return {k: row[k] for k in ("status", "message", "feature", "files") if k in row}
 
-    def callback(self, state, code):
+    def callback(self, state, code, *, error="", picked=""):
         with self.lock:
             row = self.flows.get(state)
             if not row or row["status"] != "pending" or row["expires"] <= time.monotonic():
                 raise ValueError("만료된 Google 연결 요청입니다.")
             row["status"] = "working"
         try:
+            if error:
+                messages = {
+                    "access_denied": "선택이 취소되었거나 Google 계정이 권한을 거부했습니다.",
+                    "admin_policy_enforced": "조직의 Google Workspace 정책이 이 앱을 차단했습니다. 관리자에게 앱 접근 허용을 문의하거나 로컬 파일을 가져오세요.",
+                    "org_internal": "이 앱은 지정된 Google Workspace 조직의 계정만 사용할 수 있습니다.",
+                    "invalid_scope": "이 Google Cloud 프로젝트가 요청한 권한을 허용하는지 확인해 주세요.",
+                    "invalid_client": "등록된 데스크톱 OAuth 클라이언트를 확인해 주세요.",
+                }
+                raise ValueError(messages.get(error, "Google이 연결을 완료하지 못했습니다. Google 화면의 오류 코드를 확인해 주세요."))
             if not code:
                 raise ValueError("Google 권한 부여가 취소되었습니다.")
+            files = []
+            if row["feature"] == "drive_pick":
+                files = list(dict.fromkeys(file_id(value) for value in picked.split(",") if value))
+                if not 1 <= len(files) <= 20:
+                    raise ValueError("Drive에서 보관할 파일을 1~20개 선택해 주세요.")
             result = self.exchange(row, authorization_code=code)
-            granted = set(result.get("scope", "").split())
             if not isinstance(result, dict):
                 raise GoogleRequestError(502, "retry", "Google 인증 응답을 읽지 못했습니다. 잠시 후 다시 확인해 주세요.")
-            if not result.get("refresh_token") or any(
+            granted = set(result.get("scope", "").split())
+            if any(
                 "https://www.googleapis.com/auth/" + scope not in granted for scope in SCOPES[row["feature"]]
             ):
                 raise GoogleRequestError(403, "reauthorize", "필요한 Google 권한에 모두 동의한 뒤 다시 연결해 주세요.")
@@ -194,20 +216,36 @@ class Google:
             with self.lock:
                 accounts = self.accounts()
                 feature = row["feature"]
+                existing = accounts.get(feature, {})
+                refresh = result.get("refresh_token")
+                if not refresh and existing.get("sub") == profile["sub"] and existing.get("client_id") == row["client_id"]:
+                    refresh = existing.get("refresh_token")
+                if not refresh:
+                    raise ValueError("Google 연결을 유지할 권한을 받지 못했습니다. 다시 승인해 주세요.")
                 accounts[feature] = {k: row[k] for k in ("client_id", "client_secret")}
                 accounts[feature].update(sub=profile["sub"], email=profile["email"],
-                                         refresh_token=result["refresh_token"])
+                                         refresh_token=refresh)
                 self.vault.update(workspace_google=accounts)
                 self.tokens.pop(feature, None)
+                row.update(files=files, sub=profile["sub"])
                 row["status"] = "connected"
         except (ValueError, KeyError) as exc:
             with self.lock:
                 row["status"] = "failed"
-                row["message"] = str(exc) if isinstance(exc, GoogleRequestError) else "Google 연결에 실패했습니다. 앱 설정과 선택한 계정·권한을 확인해 주세요."
+                row["message"] = str(exc) if isinstance(exc, ValueError) else "Google 연결에 실패했습니다. 앱 설정과 선택한 계정·권한을 확인해 주세요."
             raise ValueError(row["message"]) from None
         finally:
             with self.lock:
-                self.flows[state] = {k: row[k] for k in ("status", "message", "expires", "feature") if k in row}
+                self.flows[state] = {k: row[k] for k in ("status", "message", "expires", "feature", "files", "sub") if k in row}
+
+    def picked_files(self, state):
+        with self.lock:
+            row = self.flows.get(state) or {}
+            if (row.get("status") != "connected" or row.get("feature") != "drive_pick"
+                    or row["expires"] <= time.monotonic()
+                    or self.accounts().get("drive_pick", {}).get("sub") != row.get("sub")):
+                raise ValueError("Drive 파일 선택이 만료되었습니다. 다시 선택해 주세요.")
+            return row["files"]
 
     @staticmethod
     def exchange(row, *, authorization_code=None):

@@ -34,6 +34,7 @@ from storage import Store, now
 import updates
 from work_desk import WorkDesk
 from personal_news import LegalWatch, Newsletter
+from personalize import HOTKEYS, THEMES, Personalize, interpret
 
 HERE = Path(__file__).resolve().parent
 
@@ -46,7 +47,6 @@ def version_value(name):
 VERSION = version_value("VERSION")
 DISPLAY_VERSION = version_value("DISPLAY_VERSION")
 DEFAULT_THEME = "lounge"
-HOTKEYS = ("Ctrl+Alt+Space", "Ctrl+Alt+H", "Ctrl+Shift+Space", "Ctrl+Shift+H", "off")
 
 
 def backup_contents(db):
@@ -103,6 +103,7 @@ class App:
         self.advisory = Advisory(self.store, self.conn.vault)
         self.archive = AdvisoryArchive(self.advisory)
         self.desk = WorkDesk(self.store, self.archive)
+        self.personalize = Personalize(self.store)
         self.newsletter = Newsletter(self.store, self.conn)
         self.legal_watch = LegalWatch(self.store, self.conn.vault)
         self.advisory.archive = self.archive
@@ -440,7 +441,8 @@ class App:
                     return {"answer": previous["answer"], "action": json.loads(previous["action"])}
             recent = self.chat_messages(thread, limit=1)
             prior_action = recent[0].get("action") if recent else None
-            local = help_reply(text, prior_action) or self.archive.chat_lookup(text, prior_action)
+            local = (interpret(text, d.get("customize") is True) or help_reply(text, prior_action)
+                     or self.archive.chat_lookup(text, prior_action))
             if local:
                 reply, action = local
                 return self.save_chat(text, reply, action, token, tid, thread=thread, private=True)
@@ -699,6 +701,10 @@ class App:
             "feedback.save": lambda: self.feedback.save(d),
             "feedback.prepare": lambda: self.feedback.save(d, prepare=True),
             "feedback.submit": lambda: self.feedback.submit(d),
+            "personal.preview": lambda: self.personalize.preview(d.get("changes")),
+            "personal.apply": lambda: self.personalize.apply(d),
+            "personal.history": self.personalize.history,
+            "personal.undo": lambda: self.personalize.undo(d.get("id")),
             "google.start": lambda: self.google.start(d),
             "google.progress": lambda: self.google.progress(d.get("flow")),
             "google.check": lambda: self.google.check(d.get("feature"), self.calendar.calendars),
@@ -778,7 +784,7 @@ class App:
                     v
                     not in {
                         "browser": ["edge", "chrome"],
-                        "theme": [DEFAULT_THEME, "cobalt", "midnight", "codex", "dark", "desk"],
+                        "theme": THEMES,
                         "hotkey": HOTKEYS,
                         "engine": ["Codex", "Claude"],
                     }[k]
@@ -1024,6 +1030,7 @@ class App:
                 self.memos.load_schema()
                 self.archive.load_schema()
                 self.desk.load_schema()
+                self.personalize.load_schema()
         else:
             raise ValueError("지원하지 않는 요청입니다.")
         return {"ok": True}
@@ -1109,6 +1116,7 @@ def run():
                 "/personal.js": "personal.js",
                 "/overview.js": "overview.js",
                 "/work-desk.js": "work-desk.js",
+                "/personalize.js": "personalize.js",
                 "/haru-digest.gs": "haru-digest.gs",
                 "/haru-digest-manifest.json": "haru-digest-manifest.json",
                 "/haru.png": "haru.png",

@@ -17,17 +17,25 @@ async function refreshDesk(force = false) {
   deskUpdated = Date.now();
   deskData = await api("desk.view");
   if (view === "home" && $("#desk-home")) $("#desk-home").innerHTML = deskHome();
+  if (view === "home" && $("#desk-followups")) $("#desk-followups").innerHTML = followupHome();
 }
 
 function deskHome() {
-  const items = deskData?.items || [], replies = deskData?.followups || [];
+  const items = deskData?.items || [];
   return '<section class="card stack space desk-list"><div class="sectionhead calendar-heading"><h2>오늘의 확인함</h2>'
     + btn("desk-open", "전체 확인") + '</div>'
     + (items.slice(0, 3).map(row => wrow(row.title, deskLabel(row),
       btn("desk-candidate", "확인", "secondary", row.id))).join("")
       || '<p class="muted">' + (deskData ? "확인할 업무 제안이 없습니다." : "확인할 업무를 불러오고 있습니다.") + '</p>')
-    + (replies.length ? '<div class="sectionhead calendar-heading"><h3>회신 추적</h3></div>'
-      + replies.slice(0, 3).map(followupRow).join("") : "") + '</section>';
+    + '</section>';
+}
+
+function followupHome() {
+  const replies = deskData?.followups || [], layout = homeLayout();
+  if (!replies.length && !layout.pinned.includes("followups") && !layout.folded.includes("followups")) return "";
+  return '<section class="card stack space desk-list"><div class="sectionhead calendar-heading"><h2>회신 대기</h2>'
+    + btn("desk-open", "전체 확인") + '</div>'
+    + (replies.slice(0, 3).map(followupRow).join("") || empty("회신을 기다리는 업무가 없습니다.")) + '</section>';
 }
 
 function deskLabel(row) {

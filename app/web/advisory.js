@@ -191,7 +191,7 @@ function advicePage() {
     <div class="item"><div class="grow"><strong>엘박스</strong><small>전용 창에서 검색한 사건번호로 공개 공식 원문을 찾아 근거로 등록할 수 있습니다.</small></div>${adbtn("browser", "엘박스에서 검색", "secondary", "lbox")}</div>
     <p id="research-status" class="muted small" role="status"></p>
     <details><summary>엘박스 직접 열기</summary>${adlink("엘박스 ↗", officialLinks[3][2])}</details>
-    <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div><div class="actions">${btn("nav", "자문 보관함", "secondary", "archive")}${adbtn("example", "기존 자문 추가")}${adbtn("library", "일괄 등록")}${adbtn("guidance", "작성 기준 관리")}</div></div>
+    <div class="item"><div class="grow"><strong>기존 자문</strong><small>비식별 사례 ${adviceIndex.example_count}건</small></div><div class="actions">${adbtn("example", "기존 자문 추가")}${adbtn("library", "일괄 등록")}${adbtn("guidance", "작성 기준 관리")}</div></div>
     </details>
     <section class="card stack"><h2>자문 기록</h2>${
       adviceIndex.cases.length

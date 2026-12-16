@@ -10,7 +10,7 @@ function statusHeader() {
   const connected = accountNames.filter(s => data.connections[s]);
   const review = accountNames.some(s => data.configured?.[s] && !data.connections[s]);
   const authAction = { signed_out: "codex-login", missing: "install-codex", error: "codex.check" }[auth];
-  const codex = "Codex CLI · " + authLabels[auth];
+  const codex = "AI 연결 · " + authLabels[auth];
   const html = (authAction
     ? btn(authAction, codex, "health needs")
     : `<span class="health ${auth === "ready" ? "online" : ""}">${codex}</span>`) +
@@ -46,7 +46,8 @@ function accountRows() {
 }
 
 function accountOverview() {
-  dialog("계정 연결", '<div id="account-overview"><p class="muted">필요한 메일이나 Notion만 선택하세요. 연결 없이도 일정을 사용할 수 있습니다.</p>' + accountRows() + "</div>");
+  dialog("계정 연결", '<div id="account-overview"><div class="actions">'
+    + btn("personal-accounts", "Google·계정 설정") + "</div>" + accountRows() + "</div>");
 }
 
 function firstSteps() {
@@ -127,22 +128,39 @@ function dashboardHome() {
   const summary = !rows.length ? "오늘 챙길 업무가 없습니다." : order.length ? brief.summary :
     dash.analyzing ? "등록된 업무를 바탕으로 오늘의 순서를 정리하고 있습니다." :
     "현재 등록된 기한과 회신 대기 상태를 확인하세요.";
-  return `<p class="eyebrow">${new Date().toLocaleDateString("ko-KR", {year:"numeric", month:"long", day:"numeric", weekday:"long"})}</p>
-    ${heading("오늘", data.onboarding ? "" : btn("new", icon("plus") + " 일정 추가", "primary"))}
-    ${data.onboarding ? firstSteps() : ""}
-    <div class="dashboard-grid">
-    ${data.onboarding ? "" : `<section class="focus daily briefing"><div><h2>하루 브리핑</h2><p>${E(summary)}</p></div><img src="/haru.png" alt="" width="104" height="104"></section>
-    <section class="agenda"><div class="sectionhead"><h2>오늘의 업무</h2>${rows.length ? `<span class="muted small">${status} · ${rows.length}건</span>` : ""}</div>
+  const blocks = {
+    brief: data.onboarding ? "" : `<section class="focus daily briefing"><div><h2>하루 브리핑</h2><p>${E(summary)}</p></div><img src="/haru.png" alt="" width="104" height="104"></section>`,
+    agenda: data.onboarding ? "" : `<section class="agenda"><div class="sectionhead"><h2>오늘의 업무</h2>${rows.length ? `<span class="muted small">${status} · ${rows.length}건</span>` : ""}</div>
     ${taskList(ranked, reasons)}
     ${meetings.length ? '<section class="card stack space"><h3>오늘 Google 일정</h3>' +
       meetings.map(r => wrow(r.title, r.all_day ? "종일" : r.start.slice(11) + " ~ " + r.end.slice(11))).join("") +
       '</section>' : ""}
-    ${upcoming.length ? `<details class="upcoming" data-detail="upcoming" ${expandedFeeds.has("upcoming") ? "open" : ""}><summary>다음 일정 · ${upcoming.length}건</summary>${taskList(upcoming)}</details>` : ""}</section>`}
-    <section class="dashboard-news">
+    ${upcoming.length ? `<details class="upcoming" data-detail="upcoming" ${expandedFeeds.has("upcoming") ? "open" : ""}><summary>다음 일정 · ${upcoming.length}건</summary>${taskList(upcoming)}</details>` : ""}</section>`,
+    news: `<section class="dashboard-news">
     <div class="sectionhead"><h2>노동관계법령 소식</h2>${btn("news.refresh", "지금 새로고침")}</div>
     <div class="splitgrid">${feedSection(dash.news || [], "official", "공식 발표")}${feedSection(dash.news || [], "press", "언론 보도")}</div>
-    </section></div>
-    <div id="desk-home">${deskHome()}</div>${newsletterHome()}${legalNoticesHome()}`;
+    </section>`,
+    review: '<div id="desk-home">' + deskHome() + '</div>',
+    followups: '<div id="desk-followups">' + followupHome() + '</div>',
+    newsletter: newsletterHome(),
+    law: legalNoticesHome(),
+  };
+  const layout = homeLayout();
+  const panel = id => {
+    const content = blocks[id];
+    if (!content) return "";
+    if (!layout.folded.includes(id)) return content;
+    const detail = "panel-" + id;
+    return `<details class="card home-folded" data-detail="${detail}" ${expandedFeeds.has(detail) ? "open" : ""}><summary>${homePanelNames[id]}</summary>${content}</details>`;
+  };
+  const inGrid = ["brief", "agenda", "news"].filter(id => !layout.pinned.includes(id));
+  const gridClass = !data.onboarding && inGrid.length === 3 && !inGrid.some(id => layout.folded.includes(id)) ? "" : " dashboard-reordered";
+  return `<p class="eyebrow">${new Date().toLocaleDateString("ko-KR", {year:"numeric", month:"long", day:"numeric", weekday:"long"})}</p>
+    ${heading("오늘", data.onboarding ? "" : `<div class="actions">${btn("personal-home-controls", "오늘 화면 설정")}${btn("new", icon("plus") + " 일정 추가", "primary")}</div>`)}
+    ${data.onboarding ? firstSteps() : ""}
+    ${layout.pinned.length ? `<div class="stack home-pinned">${layout.pinned.map(panel).join("")}</div>` : ""}
+    <div class="dashboard-grid${gridClass}">${inGrid.map(panel).join("")}</div>
+    ${["review","followups","newsletter","law"].filter(id => !layout.pinned.includes(id)).map(panel).join("")}`;
 }
 
 function memoControls(m) {

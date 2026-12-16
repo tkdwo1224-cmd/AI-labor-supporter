@@ -17,6 +17,7 @@ const paths = {
   drive: "M5 7h6l2 2h7v11H4V7z M4 7V5h7l2 2",
   inbox: "m3 6 18 0v13H3z M3 7l9 7 9-7",
   chat: "M4 4h16v13H9l-5 4z",
+  feedback: "M4 4h16v13H9l-5 4z M8 8h8m-8 4h5",
   search: "M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0",
   tools: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   settings: "M4 7h16M4 17h16M9 4v6m6 4v6",
@@ -30,17 +31,29 @@ const icon = (k) =>
   `<svg class="ico" aria-hidden="true" viewBox="0 0 24 24"><path d="${paths[k] || ""}"/></svg>`;
 const pages = {
   home: "오늘",
-  calendar: "일정과 업무",
+  calendar: "일정·업무",
   advisory: "노무자문",
   archive: "자문 보관함",
   inbox: "수신함",
-  chat: "채팅",
-  memos: "내 메모",
+  chat: "비서와 대화",
+  memos: "메모",
   drive: "Google Drive",
   search: "PC 자료 검색",
-  tools: "도구함",
-  settings: "설정",
+  tools: "내 도구",
+  settings: "내 비서 설정",
+  rules: "업무 규칙",
+  changes: "변경 내역",
+  accounts: "계정·데이터",
 };
+const navGroups = {
+  advisory: {name:"노무자문", tabs:{advisory:"새 자문",archive:"자문 보관함"}},
+  search: {name:"자료 찾기", tabs:{search:"내 PC",drive:"Google Drive"}},
+  settings: {name:"내 비서 설정", tabs:{settings:"화면·단축키",rules:"업무 규칙",tools:"내 도구",changes:"변경 내역",accounts:"계정·데이터"}},
+};
+const railPages = ["home","chat","calendar","advisory","inbox","memos","search","settings"];
+const railShort = {home:"오늘",chat:"대화",calendar:"일정",advisory:"자문",inbox:"수신함",
+  memos:"메모",search:"자료",settings:"설정"};
+const activeSection = () => Object.keys(navGroups).find(k => Object.hasOwn(navGroups[k].tabs, view)) || view;
 let key =
   new URLSearchParams(location.hash.slice(1)).get("key") ||
   sessionStorage.getItem("key") ||
@@ -64,6 +77,7 @@ let previousState = "",
   lastTheme = "";
 let feedbackPrepared;
 let chatThread = "";
+let customizeChat = false;
 const requestedPage = new URLSearchParams(location.search).get("page");
 if (Object.hasOwn(pages, requestedPage)) view = requestedPage;
 selectedTool = new URLSearchParams(location.search).get("tool") || "";
@@ -171,6 +185,7 @@ async function refresh(force = true) {
 function navigate(id) {
   const changed = id !== view;
   view = id;
+  if (changed && id !== "chat") customizeChat = false;
   formDirty = false;
   tab = "전체";
   render();
@@ -186,6 +201,7 @@ function navigate(id) {
   if (id === "memos") loadMemos().catch(errorMsg);
   if (id === "archive") loadArchive().catch(errorMsg);
   if (id === "home") refreshDesk().catch(errorMsg);
+  if (id === "changes") loadPersonalHistory().catch(errorMsg);
 }
 function heading(title, actions = "") {
   return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
@@ -226,7 +242,7 @@ function calendar() {
     완료: (t) => t.status === "done",
   };
   return (
-    heading("일정과 업무", btn("new", icon("plus") + " 일정 추가", "primary")) +
+    heading("일정·업무", btn("new", icon("plus") + " 일정 추가", "primary")) +
     scheduleSummary() + monthCalendar() +
     '<details class="card space"' + (tab !== "전체" ? " open" : "") + '><summary>업무 목록</summary>' +
     `<div class="tabs">${Object.keys(vals)
@@ -246,7 +262,7 @@ function chatLinks(message) {
   if (!action) return "";
   if (action.action === "feature_help") {
     return '<div class="actions chat-links">' + action.links.map(row =>
-      row.page === "feedback" ? btn("feedback", "VOC 입력") :
+      row.page === "feedback" ? btn("feedback", "개선 요청 보내기") :
       Object.hasOwn(pages, row.page) ? btn("nav", E(pages[row.page]) + " 열기", "secondary", row.page) : ""
     ).join("") + "</div>";
   }
@@ -259,6 +275,7 @@ function chatLinks(message) {
         .filter(Boolean).join(" · "), wbtn("archive-read", "기록 열기", row.id))).join("") +
       '<div class="actions">' + btn("chat-archive", "보관함에서 검색 결과 보기", "secondary", message.id) + "</div></div>";
   }
+  if (action.action.startsWith("personal_")) return personalChatLinks(message, action);
   return "";
 }
 function chat() {
@@ -270,19 +287,12 @@ function chat() {
     )
     .join("");
   return (
-    heading("채팅", '<div class="actions">' + btn("chat-new", icon("plus") + " 새 대화 시작", "primary") +
-      (list ? btn("chat-save", "대화 저장") + btn("chat-delete", "대화 삭제", "danger", chatThread) : "") + "</div>") +
-    `<div class="actions chat-tools"><label>대화 기록<select id="chat-history" ${chatPending ? "disabled" : ""}>${opts(data.chat_threads.map(row =>
-      [row.id, row.id === "legacy" ? "기존 대화" : (row.title || "대화") + " · " + relativeDate(row.updated)]), chatThread)}</select></label>
-    <label>사용할 도구<select id="chat-tool"><option value="">기본 비서</option>${data.tools
-      .filter((t) => t.enabled)
-      .map(
-        (t) =>
-          `<option value="${E(t.id)}" ${selectedTool === t.id ? "selected" : ""}>${E(t.name)}</option>`,
-      )
-      .join("")}</select></label>${btn("chat-advice", "자문 작성")}
-      ${btn("nav", "내 메모 관리", "secondary", "memos")}${btn("feedback", "VOC 입력")}</div>` +
-    (list || empty("‘하루 비서 기능 알려줘’ 또는 ‘임금 자문 찾아줘’처럼 물어보세요.")) +
+    heading("비서와 대화", '<div class="actions">' + btn("chat-history", "대화 기록") +
+      btn("chat-new", icon("plus") + " 새 대화", "primary") + "</div>") +
+    (list || (chatPending ? "" : '<section class="chat-start"><img src="/haru.png" alt="" width="76" height="76">'
+      + '<h2>무엇을 도와드릴까요?</h2><div class="actions">'
+      + btn("nav", "오늘 할 일 보기", "secondary", "home")
+      + btn("personal-start", "내 비서 바꾸기") + '</div></section>')) +
     (chatPending
       ? `<div class="msg user">${E(chatPending)}</div><p class="muted">답변을 작성하고 있습니다…</p>`
       : "") +
@@ -297,6 +307,13 @@ function chat() {
       : "")
   );
 }
+function chatHistory() {
+  dialog("대화 기록", '<div class="stack"><div class="actions">' + btn("chat-new", "새 대화", "primary")
+    + (data.messages.length ? btn("chat-save", "현재 대화 저장") + btn("chat-delete", "현재 대화 삭제", "danger", chatThread) : "")
+    + '</div>' + data.chat_threads.map(row => wrow(row.id === "legacy" ? "기존 대화" : row.title || "대화",
+      [row.id === chatThread ? "현재 대화" : "", row.updated && relativeDate(row.updated)].filter(Boolean).join(" · "),
+      row.id !== chatThread ? btn("chat-open", "열기", "secondary", row.id) : "")).join("") + '</div>');
+}
 async function switchChat(thread = "") {
   if (chatPending) {
     toast("답변을 받은 뒤 대화를 전환해 주세요.");
@@ -307,6 +324,7 @@ async function switchChat(thread = "") {
 }
 async function activateChat(thread) {
   chatThread = thread;
+  customizeChat = false;
   if ($("#ask")) $("#ask").value = "";
   lastAction = null;
   await refresh();
@@ -315,7 +333,7 @@ async function activateChat(thread) {
 }
 function search() {
   return (
-    heading("PC 자료 검색") +
+    heading("자료 찾기") +
     `<form id="searchform" class="row"><input name="term" required placeholder="파일명 또는 검색어" aria-label="검색어"><button class="primary">검색</button></form><p class="muted small space">${E(data.settings.search_folder || "설정에서 검색 폴더를 지정해 주세요.")}</p>` +
     (searchResults
       ? `<div class="sectionhead"><h2>검색 결과</h2><span class="stat">${searchResults.files.length}</span></div>` +
@@ -335,7 +353,7 @@ function search() {
 }
 function toolsPage() {
   return (
-    heading("도구함") +
+    heading("내 비서 설정") +
     `<div id="drop" class="drop">${icon("tools")}<h3>Agent 또는 Skill 끌어다 놓기</h3><p class="muted">SKILL.md 폴더, Agent TOML, ZIP 또는 GitHub 링크</p><div class="actions">${btn("pick", "파일 선택")}${btn("pick-folder", "폴더 선택")}${btn("tool-url", "GitHub 링크")}</div><input type="file" id="toolfile" multiple hidden><input type="file" id="toolfolder" webkitdirectory multiple hidden></div><div class="sectionhead"><h2>내 도구</h2><span class="stat">${data.tools.length}</span></div>` +
     (data.tools.length
       ? data.tools
@@ -350,7 +368,7 @@ function toolsPage() {
 function settings() {
   const s = data.settings;
   return (
-    heading("설정", btn("feedback", "VOC 입력")) +
+    heading("내 비서 설정", btn("personal-start", "채팅으로 바꾸기")) +
     `<div class="settings"><section class="card"><h2>비서 화면</h2><form class="stack" id="prefs"><div class="pair"><label>팝업 브라우저<select name="browser">${opts(
       [
         ["edge", "Microsoft Edge"],
@@ -373,10 +391,14 @@ function settings() {
         ["Claude", "Claude API"],
       ],
       s.engine || "Codex",
-    )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section>
+    )}</select></label><div class="actions"><button class="primary">저장</button>${btn("choose-folder", "폴더 찾아보기")}${btn("popup", "전용 창 열기")}</div></form></section></div>` + homeControls()
+  );
+}
+function accountSettings() {
+  return heading("내 비서 설정") + `<div class="settings">
 <section class="card"><h2>계정과 연동</h2>${accountRows()}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "Codex 로그인" : "Codex 설치")}</div><details class="space"><summary>고급 연동</summary><div class="item"><div class="grow"><strong>Claude 메일 요약</strong><small>${data.connections.Claude ? "키 저장됨" : "선택 사항"}</small></div>${btn("connect", "연결 설정", "secondary", "Claude")}</div></details></section>
 <section class="card stack"><h2>버전·데이터 관리</h2><p>${E(data.display_version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">업데이트 빌드 ${E(data.version)}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 바탕화면의 곰 비서를 누르세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
-  );
+  ;
 }
 function feedbackDialog(draft) {
   const kinds = ["오류", "사용성 개선", "기능 제안"].map(value => [value, value]);
@@ -411,16 +433,16 @@ function render() {
   if (!data) return;
   document.documentElement.dataset.theme = data.settings.theme || "lounge";
   document.documentElement.dataset.motion = String(data.settings.motion !== false);
-  $("#rail").innerHTML = '<div class="rail-brand"><img src="/haru-face.png" width="34" height="34" alt=""><strong>하루 비서</strong></div>' + Object.entries(pages)
-    .map(
-      ([k, s]) =>
-        (k === "tools" ? '<span class="split"></span>' : "") +
-        `<button title="${s}" aria-label="${s}" aria-current="${k === view ? "page" : "false"}" class="${k === view ? "active" : ""} ${k === "settings" ? "bottom" : ""}" data-act="nav" data-id="${k}">${icon(k)}<span class="nav-label">${s}</span></button>`,
-    )
-    .join("");
+  const section = activeSection();
+  $("#rail").innerHTML = '<div class="rail-brand"><img src="/haru-face.png" width="34" height="34" alt=""><strong>하루 비서</strong></div>'
+    + railPages.map(k => {
+      const name = navGroups[k]?.name || pages[k];
+      return `<button title="${E(name)}" aria-label="${E(name)}" aria-current="${k === section ? "page" : "false"}" class="${k === section ? "active" : ""} ${k === "settings" ? "bottom" : ""}" data-act="nav" data-id="${k}">${icon(k)}<span class="nav-label">${E(name)}</span><span class="nav-short" aria-hidden="true">${railShort[k]}</span></button>`;
+    }).join("") + '<button title="개선 요청 보내기" aria-label="개선 요청 보내기" data-act="feedback">'
+    + icon("feedback") + '<span class="nav-label">개선 요청 보내기</span><span class="nav-short" aria-hidden="true">개선 요청</span></button>';
   $("#local").textContent = "내 PC  ·  " + data.display_version;
   $("#page").dataset.view = view;
-  $("#page").innerHTML = {
+  const content = {
     home: dashboardHome,
     calendar,
     advisory: advicePage,
@@ -428,17 +450,38 @@ function render() {
     chat,
     search,
     tools: toolsPage,
-    settings: () => settings() + workspaceSettings() + deskSettings(),
+    settings,
+    rules: () => heading("내 비서 설정") + deskSettings(),
+    changes: personalHistoryPage,
+    accounts: () => accountSettings() + workspaceSettings(),
     archive: archivePage,
     memos: memoPage,
     drive: drivePage,
   }[view]();
+  const group = navGroups[section];
+  const tabs = group ? '<nav class="section-tabs" aria-label="' + E(group.name) + ' 메뉴">'
+    + Object.entries(group.tabs).map(([id, label]) => `<button type="button" data-act="section" data-id="${id}" aria-current="${id === view ? "page" : "false"}">${E(label)}</button>`).join("")
+    + '</nav>' : "";
+  $("#page").innerHTML = content;
+  if (tabs) {
+    const title = $("#page .heading");
+    if (title) title.insertAdjacentHTML("afterend", tabs);
+    else $("#page").insertAdjacentHTML("afterbegin", tabs);
+  }
   const input = $("#ask");
   const draft = input ? input.value : "";
-  $("#composer").innerHTML = ["home", "chat"].includes(view)
-    ? `<form id="askform" class="composer"><span>${icon("chat")}</span><textarea id="ask" rows="1" aria-label="메시지" placeholder="비서에게 물어보세요" data-enter-submit>${E(draft)}</textarea><button class="send" aria-label="보내기" ${chatPending ? "disabled" : ""}>↑</button></form>`
-    : "";
+  $("#composer").innerHTML = ["home", "chat"].includes(view) ? chatComposer(draft) : "";
   bindDrop();
+}
+function chatComposer(draft) {
+  const tools = data.tools.filter(row => row.enabled);
+  return `<form id="askform" class="chat-composer"><div class="composer"><span>${icon("chat")}</span>
+    <textarea id="ask" rows="1" aria-label="메시지" placeholder="${customizeChat ? "어떤 설정을 바꿀까요?" : "비서에게 물어보세요"}" data-enter-submit>${E(draft)}</textarea>
+    <button class="send" aria-label="보내기" type="submit" ${chatPending ? "disabled" : ""}>↑</button></div>
+    ${view === "chat" && (tools.length || customizeChat || data.messages.length) ? `<div class="chat-composer-options">
+      ${customizeChat ? btn("personal-cancel", "맞춤 설정 모드 끄기", "iconbtn") : data.messages.length ? btn("personal-start", "내 비서 바꾸기", "iconbtn") : ""}
+      ${tools.length && !customizeChat ? `<label class="inline">도구<select id="chat-tool">${opts([["","기본 비서"], ...tools.map(row=>[row.id,row.name])], selectedTool)}</select></label>` : ""}
+      </div>` : ""}</form>`;
 }
 function taskDialog(t = {}) {
   dialog(
@@ -717,9 +760,15 @@ document.addEventListener("click", async (ev) => {
     t = data?.tasks.find((x) => x.id === id);
   b.disabled = true;
   try {
-    if (a.startsWith("desk-")) await deskAction(a.slice(5), id, b);
+    if (a.startsWith("personal-")) await personalAction(a.slice(9), id);
+    else if (a.startsWith("desk-")) await deskAction(a.slice(5), id, b);
     else if (a.startsWith("ws-")) await workspaceAction(a.slice(3), id);
-    else if (a === "chat-new") await switchChat();
+    else if (a === "chat-new" || a === "chat-open") {
+      if (chatPending) return toast("답변을 받은 뒤 대화를 전환해 주세요.");
+      closeDialog();
+      await switchChat(a === "chat-open" ? id : "");
+    }
+    else if (a === "chat-history") chatHistory();
     else if (a === "chat-save") {
       dialog("대화 저장", `<p>현재 대화의 질문과 답변 전체를 이 PC에 Markdown 파일로 저장합니다.</p>
         <div class="actions space">${btn("chat-download", "Markdown 다운로드", "primary", chatThread)}</div>`);
@@ -742,7 +791,11 @@ document.addEventListener("click", async (ev) => {
     }
     else if (a === "chat-advice") await adviceFromChat();
     else if (a.startsWith("adv-")) await adviceAction(a.slice(4), id);
-    else if (a === "nav") navigate(id);
+    else if (a === "nav" || a === "section") {
+      if (a === "section" && id === "advisory" && !working) adviceCase = null;
+      navigate(id);
+      if (ev.detail === 0) $((a === "nav" ? "#rail" : ".section-tabs") + ' [aria-current="page"]')?.focus();
+    }
     else if (a === "close") closeDialog();
     else if (a === "account-overview") accountOverview();
     else if (a === "feedback") feedbackDialog(await api("feedback.draft"));
@@ -976,14 +1029,6 @@ document.addEventListener("change", async (e) => {
     field.value = e.target.checked ? old.slice(0, 10) : "";
   }
   if (e.target.id === "chat-tool") selectedTool = e.target.value;
-  if (e.target.id === "chat-history") {
-    try {
-      await switchChat(e.target.value);
-    } catch (err) {
-      e.target.value = chatThread;
-      errorMsg(err);
-    }
-  }
   if (["toolfile", "toolfolder"].includes(e.target.id)) {
     try {
       await importFiles([...e.target.files]);
@@ -1029,6 +1074,10 @@ document.addEventListener("submit", async (e) => {
     }
     if (formId.startsWith("desk-")) {
       await deskSubmit(f, d, b);
+      return;
+    }
+    if (formId.startsWith("personal-")) {
+      await personalSubmit(formId, d);
       return;
     }
     if (formId.startsWith("adlibrary-")) {
@@ -1107,18 +1156,24 @@ document.addEventListener("submit", async (e) => {
       const input = $("#ask"),
         text = input.value.trim();
       if (!text || chatPending) return;
+      const customize = customizeChat;
       input.value = "";
       chatPending = text;
       lastAction = null;
       navigate("chat");
+      let proposedChange;
       try {
         const old = JSON.parse(sessionStorage.getItem("chat-retry") || "null");
-        const request = old?.text === text && old?.tool === selectedTool && old?.thread === chatThread ? old :
-          {text, tool: selectedTool, thread:chatThread, request_id: crypto.randomUUID()};
+        const tool = customize ? "" : selectedTool;
+        const request = old?.text === text && old?.tool === tool && old?.thread === chatThread && Boolean(old.customize) === customize ? old :
+          {text, tool, thread:chatThread, customize, request_id: crypto.randomUUID()};
         sessionStorage.setItem("chat-retry", JSON.stringify(request));
         const result = await api("chat", request);
         sessionStorage.removeItem("chat-retry");
+        customizeChat = false;
+        if (result.action?.action === "personal_change") proposedChange = result.action.changes;
         lastAction = ["feature_help", "archive_search", "archive_answer"].includes(result.action?.action)
+          || result.action?.action?.startsWith("personal_")
           ? null : result.action || null;
       } catch (err) {
         if ($("#ask") && !$("#ask").value) $("#ask").value = text;
@@ -1128,6 +1183,7 @@ document.addEventListener("submit", async (e) => {
         await refresh();
       }
       window.scrollTo(0, document.body.scrollHeight);
+      if (proposedChange && view === "chat" && !$("#dialog").open) await personalChangePreview(proposedChange);
     }
   } catch (err) {
     errorMsg(err);
@@ -1149,6 +1205,7 @@ refresh()
     if (view === "home") refreshDesk().catch(errorMsg);
     if (view === "memos") loadMemos();
     if (view === "archive") loadArchive();
+    if (view === "changes") loadPersonalHistory();
   })
   .catch((e) => {
     $("#page").textContent = e.message;

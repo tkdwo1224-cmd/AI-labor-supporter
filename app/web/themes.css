@@ -177,6 +177,12 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 12px;
   }
+  :root:where([data-theme="lounge"], [data-theme="cobalt"], [data-theme="midnight"]) .dashboard-grid.dashboard-reordered {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    grid-template-areas: none;
+  }
+  .dashboard-grid.dashboard-reordered > :is(.briefing, .agenda, .dashboard-news) { grid-area: auto; }
 }
 @media (min-width: 1220px) {
   [data-theme="cobalt"] #rail {

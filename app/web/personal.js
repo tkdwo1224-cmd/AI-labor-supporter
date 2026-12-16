@@ -167,7 +167,7 @@ async function loadMemos() {
 }
 function memoPage() {
   const sync = memoData || {notes: data.memos};
-  return heading("내 메모 관리", wbtn("memo-add", "메모 남기기", "", "primary")) +
+  return heading("메모", wbtn("memo-add", "메모 남기기", "", "primary")) +
     '<section class="card stack"><div class="actions">' + wbtn("memo-setup", sync.paired ? "복구 키 확인" : "내 PC 간 연결") +
     (sync.enabled ? wbtn("memo-sync", "지금 동기화") : "") + '</div>' +
     (sync.enabled ? '<small class="muted">' + E((sync.sync?.at || "첫 동기화 대기") + " · 전송 대기 " + sync.pending + "건") + '</small>' : "") +
@@ -275,7 +275,7 @@ for (const event of ["dragover", "drop"]) document.addEventListener(event, e => 
 });
 
 function drivePage() {
-  return heading("Google Drive", '<div class="actions">' + wbtn("drive-local", "로컬 파일로 작성") +
+  return heading("자료 찾기", '<div class="actions">' + wbtn("drive-local", "로컬 파일로 작성") +
     (latestDriveDraft ? wbtn("drive-last", "최근 초안 보기") : "") + '</div>') +
     '<form id="ws-drive-search" class="stack card">' +
     wfield("문서 이름 또는 본문 검색어", "query", driveQuery, "search", 'required maxlength="140"') +

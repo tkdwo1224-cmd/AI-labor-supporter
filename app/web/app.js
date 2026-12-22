@@ -78,11 +78,56 @@ let previousState = "",
 let feedbackPrepared;
 let chatThread = "";
 let customizeChat = false;
+let chatDraft = "";
 const requestedPage = new URLSearchParams(location.search).get("page");
 if (Object.hasOwn(pages, requestedPage)) view = requestedPage;
 selectedTool = new URLSearchParams(location.search).get("tool") || "";
 let lastNavigation = null;
 let refreshSequence = 0, appliedSequence = 0;
+const regionPositions = new Map();
+function scrollSnapshot() {
+  const page = $("#page");
+  page.querySelectorAll("[data-scroll-key]").forEach(node => {
+    if (!node.getClientRects().length) return;
+    const top = node.getBoundingClientRect().top;
+    const anchor = [...node.querySelectorAll(".headline")].find(row => row.getBoundingClientRect().bottom > top + 1);
+    regionPositions.set(node.dataset.scrollKey, {top: node.scrollTop, href: anchor?.getAttribute("href"),
+      offset: anchor ? anchor.getBoundingClientRect().top - top : 0});
+  });
+  const active = document.activeElement;
+  const focus = active?.id ? "#" + CSS.escape(active.id) :
+    active?.dataset.act ? '[data-act="' + CSS.escape(active.dataset.act) + '"][data-id="' + CSS.escape(active.dataset.id || "") + '"]' :
+    active?.matches(".headline") ? '.headline[href="' + CSS.escape(active.getAttribute("href")) + '"]' :
+    active?.matches("summary") && active.parentElement.dataset.detail ?
+      '[data-detail="' + CSS.escape(active.parentElement.dataset.detail) + '"] > summary' : null;
+  return {view:page.dataset.view, top:page.scrollTop, focus, start:active?.selectionStart, end:active?.selectionEnd};
+}
+function restoreScroll(snapshot) {
+  if (snapshot.view !== view) return;
+  $("#page").querySelectorAll("[data-scroll-key]").forEach(node => {
+    const saved = regionPositions.get(node.dataset.scrollKey);
+    if (!saved) return;
+    node.scrollTop = saved.top;
+    const anchor = [...node.querySelectorAll(".headline")].find(row => row.getAttribute("href") === saved.href);
+    if (anchor) node.scrollTop += anchor.getBoundingClientRect().top - node.getBoundingClientRect().top - saved.offset;
+  });
+  $("#page").scrollTop = snapshot.top;
+  if (snapshot.focus) {
+    const active = $(snapshot.focus);
+    active?.focus({preventScroll:true});
+    if (typeof snapshot.start === "number" && active?.setSelectionRange)
+      active.setSelectionRange(snapshot.start, snapshot.end);
+  }
+}
+function latestMessages() {
+  $("#page").scrollTo({top:$("#page").scrollHeight});
+  syncChatScroll();
+}
+function syncChatScroll() {
+  const button = $("#latest-messages"), page = $("#page");
+  if (button) button.disabled = page.scrollHeight - page.scrollTop - page.clientHeight < 80;
+}
+$("#page").addEventListener("scroll", syncChatScroll, {passive:true});
 const today = () => new Date().toLocaleDateString("sv-SE");
 const relativeDate = (d) =>
   d?.length === 10
@@ -108,13 +153,13 @@ async function api(op, body = {}, signal) {
     },
     body: JSON.stringify({ ...body, op }),
   });
-  if (r.status === 403) throw Error("펫에서 비서 창을 다시 열어 주세요.");
+  if (r.status === 403) throw Error("시작 메뉴 또는 시스템 트레이에서 비서 창을 다시 열어 주세요.");
   let j;
   try {
     j = await r.json();
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    throw Error("하루 비서 응답을 읽지 못했습니다. 펫에서 비서 창을 다시 열고 시도해 주세요.");
+    throw Error("하루 비서 응답을 읽지 못했습니다. 시작 메뉴 또는 시스템 트레이에서 다시 열어 주세요.");
   }
   if (!r.ok) throw Error(j.error || "요청을 완료하지 못했습니다.");
   return j;
@@ -189,7 +234,8 @@ function navigate(id) {
   formDirty = false;
   tab = "전체";
   render();
-  window.scrollTo(0, 0);
+  $("#page").scrollTo(0, 0);
+  if (changed) $("#page").focus({preventScroll:true});
   if (changed && data.settings.motion !== false && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
     $("#page").getAnimations().forEach(animation => animation.cancel());
     $("#page").animate([{ opacity: 0.65 }, { opacity: 1 }], { duration: 150, easing: "ease-out" });
@@ -283,13 +329,11 @@ function chat() {
   const list = data.messages
     .map(
       (m) =>
-        `<div class="msg ${m.role === "user" ? "user" : "assistant"}">${m.role === "assistant" ? '<img class="chat-pet" src="/haru.png" alt="하루 비서">' : ""}${E(m.body)}</div>${chatLinks(m)}${memos.has(m.id) ? memoControls(memos.get(m.id)) : ""}`,
+        `<div class="msg ${m.role === "user" ? "user" : "assistant"}" aria-label="${m.role === "user" ? "내 메시지" : "하루 비서 답변"}">${E(m.body)}</div>${chatLinks(m)}${memos.has(m.id) ? memoControls(memos.get(m.id)) : ""}`,
     )
     .join("");
   return (
-    heading("비서와 대화", '<div class="actions">' + btn("chat-history", "대화 기록") +
-      btn("chat-new", icon("plus") + " 새 대화", "primary") + "</div>") +
-    (list || (chatPending ? "" : '<section class="chat-start"><img src="/haru.png" alt="" width="76" height="76">'
+    (list || (chatPending ? "" : '<section class="chat-start">'
       + '<h2>무엇을 도와드릴까요?</h2><div class="actions">'
       + btn("nav", "오늘 할 일 보기", "secondary", "home")
       + btn("personal-start", "내 비서 바꾸기") + '</div></section>')) +
@@ -326,9 +370,10 @@ async function activateChat(thread) {
   chatThread = thread;
   customizeChat = false;
   if ($("#ask")) $("#ask").value = "";
+  chatDraft = "";
   lastAction = null;
   await refresh();
-  window.scrollTo(0, 0);
+  $("#page").scrollTo(0, 0);
   $("#ask")?.focus({preventScroll:true});
 }
 function search() {
@@ -367,6 +412,15 @@ function toolsPage() {
 }
 function settings() {
   const s = data.settings;
+  const themes = [
+    ["codex", "Codex 라이트 · 기본"],
+    ["lounge", "하루 라운지"],
+    ["cobalt", "코발트 포커스"],
+    ["midnight", "미드나이트"],
+    ["dark", "Codex 다크"],
+    ["desk", "하루 데스크"],
+  ];
+  const previousTheme = themes.find(([id]) => id === s.workspace_previous_theme)?.[1];
   return (
     heading("내 비서 설정", btn("personal-start", "채팅으로 바꾸기")) +
     `<div class="settings"><section class="card"><h2>비서 화면</h2><form class="stack" id="prefs"><div class="pair"><label>팝업 브라우저<select name="browser">${opts(
@@ -376,16 +430,9 @@ function settings() {
       ],
       s.browser || "edge",
     )}</select></label><label>테마<select name="theme">${opts(
-      [
-        ["lounge", "하루 라운지"],
-        ["cobalt", "코발트 포커스"],
-        ["midnight", "미드나이트"],
-        ["codex", "Codex 라이트"],
-        ["dark", "Codex 다크"],
-        ["desk", "하루 데스크"],
-      ],
-      s.theme || "lounge",
-    )}</select></label></div><label>비서 열기 단축키<select name="hotkey">${opts(["Ctrl+Alt+Space", "Ctrl+Alt+H", "Ctrl+Shift+Space", "Ctrl+Shift+H", "off"].map(key => [key, key === "off" ? "사용 안 함" : key]), s.hotkey || "Ctrl+Alt+Space")}</select></label><small class="muted" id="hotkey-status" role="status">${E(hotkeyStatus())}</small><label class="inline"><input type="checkbox" name="motion" ${s.motion !== false ? "checked" : ""}>탭 전환과 화면 효과 사용</label><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
+      themes,
+      s.theme || "codex",
+    )}</select>${previousTheme && s.workspace_previous_theme !== "codex" ? `<small class="muted">업데이트 전 테마: ${E(previousTheme)}</small>` : ""}</label></div><label>비서 열기 단축키<select name="hotkey">${opts(["Ctrl+Alt+Space", "Ctrl+Alt+H", "Ctrl+Shift+Space", "Ctrl+Shift+H", "off"].map(key => [key, key === "off" ? "사용 안 함" : key]), s.hotkey || "Ctrl+Alt+Space")}</select></label><small class="muted" id="hotkey-status" role="status">${E(hotkeyStatus())}</small><label class="inline"><input type="checkbox" name="motion" ${s.motion !== false ? "checked" : ""}>탭 전환과 화면 효과 사용</label><label class="inline"><input type="checkbox" name="pet_visible" ${s.pet_visible !== false ? "checked" : ""}>바탕화면 곰 비서 표시</label><small class="muted">꺼도 시스템 트레이·시작 메뉴·단축키로 비서를 열 수 있습니다.</small><label>PC 자료 검색 폴더<input name="search_folder" value="${E(s.search_folder || "")}" placeholder="C:\\Documents"></label><label class="inline"><input type="checkbox" name="file_contents" ${s.file_contents ? "checked" : ""}>텍스트 파일 본문도 로컬에서 검색</label><label>메일 요약 엔진<select name="engine">${opts(
       [
         ["Codex", "Codex CLI"],
         ["Claude", "Claude API"],
@@ -397,7 +444,7 @@ function settings() {
 function accountSettings() {
   return heading("내 비서 설정") + `<div class="settings">
 <section class="card"><h2>계정과 연동</h2>${accountRows()}<div class="item"><div class="grow"><strong>Codex CLI</strong><small id="settings-auth">${authLabels[authState()]}</small></div>${btn(data.codex ? "codex-login" : "install-codex", data.codex ? "Codex 로그인" : "Codex 설치")}</div><details class="space"><summary>고급 연동</summary><div class="item"><div class="grow"><strong>Claude 메일 요약</strong><small>${data.connections.Claude ? "키 저장됨" : "선택 사항"}</small></div>${btn("connect", "연결 설정", "secondary", "Claude")}</div></details></section>
-<section class="card stack"><h2>버전·데이터 관리</h2><p>${E(data.display_version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">업데이트 빌드 ${E(data.version)}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 바탕화면의 곰 비서를 누르세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
+<section class="card stack"><h2>버전·데이터 관리</h2><p>${E(data.display_version)} · ${data.update.state === "pilot" ? "시범판" : "정식판"}</p><p class="muted">업데이트 빌드 ${E(data.version)}</p><p class="muted">${E(data.update.message || "GitHub에서 서명을 확인한 정식 업데이트를 자동으로 적용합니다.")}</p><div class="actions">${data.update.state !== "pilot" ? btn("update", "업데이트 확인") : ""}${btn("backup", "암호화 백업")}${btn("restore-guide", "백업에서 복원")}</div><details><summary>다시 여는 방법과 데이터 보관</summary><p>Windows 시작 메뉴에서 ‘하루 비서${data.update.state === "pilot" ? " 시범판" : ""}’를 검색하거나, 시스템 트레이의 하루 비서 아이콘 또는 설정된 단축키를 사용하세요.</p><p class="muted">일정과 메모는 이 Windows 계정의 PC에 저장됩니다. 여러 사람이 한 PC를 쓸 때는 각자의 Windows 계정에서 이용하세요.</p></details></section></div>`
   ;
 }
 function feedbackDialog(draft) {
@@ -431,16 +478,25 @@ function opts(pairs, v) {
 }
 function render() {
   if (!data) return;
-  document.documentElement.dataset.theme = data.settings.theme || "lounge";
+  const snapshot = scrollSnapshot();
+  document.documentElement.dataset.theme = data.settings.theme || "codex";
   document.documentElement.dataset.motion = String(data.settings.motion !== false);
   const section = activeSection();
-  $("#rail").innerHTML = '<div class="rail-brand"><img src="/haru-face.png" width="34" height="34" alt=""><strong>하루 비서</strong></div>'
-    + railPages.map(k => {
+  const railButton = k => {
       const name = navGroups[k]?.name || pages[k];
-      return `<button title="${E(name)}" aria-label="${E(name)}" aria-current="${k === section ? "page" : "false"}" class="${k === section ? "active" : ""} ${k === "settings" ? "bottom" : ""}" data-act="nav" data-id="${k}">${icon(k)}<span class="nav-label">${E(name)}</span><span class="nav-short" aria-hidden="true">${railShort[k]}</span></button>`;
-    }).join("") + '<button title="개선 요청 보내기" aria-label="개선 요청 보내기" data-act="feedback">'
-    + icon("feedback") + '<span class="nav-label">개선 요청 보내기</span><span class="nav-short" aria-hidden="true">개선 요청</span></button>';
+      return `<button title="${E(name)}" aria-label="${E(name)}" aria-current="${k === section ? "page" : "false"}" class="${k === section ? "active" : ""}" data-act="nav" data-id="${k}">${icon(k)}<span class="nav-label">${E(name)}</span><span class="nav-short" aria-hidden="true">${railShort[k]}</span></button>`;
+  };
+  const rail = '<div class="rail-brand"><img src="/icon.svg" width="26" height="26" alt=""><strong>하루 비서</strong></div>'
+    + '<div class="rail-links">' + railPages.filter(k => k !== "settings").map(railButton).join("") + '</div>'
+    + '<div class="rail-footer">' + railButton("settings")
+    + '<button title="개선 요청 보내기" aria-label="개선 요청 보내기" data-act="feedback" data-id="">'
+    + icon("feedback") + '<span class="nav-label">개선 요청</span><span class="nav-short" aria-hidden="true">개선 요청</span></button></div>';
+  if ($("#rail").innerHTML !== rail) $("#rail").innerHTML = rail;
   $("#local").textContent = "내 PC  ·  " + data.display_version;
+  const chatHeader = $("#chat-header");
+  chatHeader.hidden = view !== "chat";
+  chatHeader.innerHTML = view === "chat" ? heading("비서와 대화", '<div class="actions">' +
+    btn("chat-history", "대화 기록") + btn("chat-new", icon("plus") + " 새 대화", "primary") + "</div>") : "";
   $("#page").dataset.view = view;
   const content = {
     home: dashboardHome,
@@ -462,23 +518,28 @@ function render() {
   const tabs = group ? '<nav class="section-tabs" aria-label="' + E(group.name) + ' 메뉴">'
     + Object.entries(group.tabs).map(([id, label]) => `<button type="button" data-act="section" data-id="${id}" aria-current="${id === view ? "page" : "false"}">${E(label)}</button>`).join("")
     + '</nav>' : "";
-  $("#page").innerHTML = content;
+  $("#page").innerHTML = '<div class="page-content">' + content + '</div>';
   if (tabs) {
     const title = $("#page .heading");
     if (title) title.insertAdjacentHTML("afterend", tabs);
-    else $("#page").insertAdjacentHTML("afterbegin", tabs);
+    else $("#page .page-content").insertAdjacentHTML("afterbegin", tabs);
   }
   const input = $("#ask");
-  const draft = input ? input.value : "";
-  $("#composer").innerHTML = ["home", "chat"].includes(view) ? chatComposer(draft) : "";
+  if (input) chatDraft = input.value;
+  const composer = ["home", "chat"].includes(view) ? chatComposer(chatDraft) : "";
+  $("#composer").innerHTML = composer;
+  $("#composer").hidden = !composer;
   bindDrop();
+  restoreScroll(snapshot);
+  syncChatScroll();
 }
 function chatComposer(draft) {
   const tools = data.tools.filter(row => row.enabled);
   return `<form id="askform" class="chat-composer"><div class="composer"><span>${icon("chat")}</span>
     <textarea id="ask" rows="1" aria-label="메시지" placeholder="${customizeChat ? "어떤 설정을 바꿀까요?" : "비서에게 물어보세요"}" data-enter-submit>${E(draft)}</textarea>
     <button class="send" aria-label="보내기" type="submit" ${chatPending ? "disabled" : ""}>↑</button></div>
-    ${view === "chat" && (tools.length || customizeChat || data.messages.length) ? `<div class="chat-composer-options">
+    ${view === "chat" && (tools.length || customizeChat || data.messages.length || chatPending) ? `<div class="chat-composer-options">
+      <button id="latest-messages" class="iconbtn jump-latest" type="button" data-act="latest-messages" data-id="">↓ 최신 메시지</button>
       ${customizeChat ? btn("personal-cancel", "맞춤 설정 모드 끄기", "iconbtn") : data.messages.length ? btn("personal-start", "내 비서 바꾸기", "iconbtn") : ""}
       ${tools.length && !customizeChat ? `<label class="inline">도구<select id="chat-tool">${opts([["","기본 비서"], ...tools.map(row=>[row.id,row.name])], selectedTool)}</select></label>` : ""}
       </div>` : ""}</form>`;
@@ -838,6 +899,12 @@ document.addEventListener("click", async (ev) => {
         $("#dialog .feedback").textContent = "Google 창에서 권한 승인을 마친 뒤 다시 확인해 주세요.";
       }
     }
+    else if (a === "latest-messages") latestMessages();
+    else if (a === "news-tab") {
+      if (!["official", "press"].includes(id)) return;
+      activeNewsTab = id;
+      render();
+    }
     else if (a === "codex.check" || a === "news.refresh") {
       await api(a);
       await refresh();
@@ -1108,7 +1175,7 @@ document.addEventListener("submit", async (e) => {
     }
     if (formId === "prefs") {
       const browserChanged = d.browser !== (data.settings.browser || "edge");
-      await api("settings", { ...d, file_contents: f.file_contents.checked, motion: f.motion.checked });
+      await api("settings", { ...d, file_contents: f.file_contents.checked, motion: f.motion.checked, pet_visible: f.pet_visible.checked });
       formDirty = false;
       if (browserChanged) await api("desktop", {action: "popup", page: "settings"});
       await refresh();
@@ -1158,9 +1225,11 @@ document.addEventListener("submit", async (e) => {
       if (!text || chatPending) return;
       const customize = customizeChat;
       input.value = "";
+      chatDraft = "";
       chatPending = text;
       lastAction = null;
       navigate("chat");
+      latestMessages();
       let proposedChange;
       try {
         const old = JSON.parse(sessionStorage.getItem("chat-retry") || "null");
@@ -1177,12 +1246,14 @@ document.addEventListener("submit", async (e) => {
           ? null : result.action || null;
       } catch (err) {
         if ($("#ask") && !$("#ask").value) $("#ask").value = text;
+        else if (!$("#ask")) chatDraft = text;
         throw err;
       } finally {
+        const followReply = view === "chat" && $("#page").scrollHeight - $("#page").scrollTop - $("#page").clientHeight < 100;
         chatPending = "";
         await refresh();
+        if (followReply && view === "chat") latestMessages();
       }
-      window.scrollTo(0, document.body.scrollHeight);
       if (proposedChange && view === "chat" && !$("#dialog").open) await personalChangePreview(proposedChange);
     }
   } catch (err) {

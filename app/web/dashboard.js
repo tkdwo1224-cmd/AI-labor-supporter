@@ -54,7 +54,7 @@ function firstSteps() {
   return `<section class="focus daily first-steps"><div><h2>하루 비서 시작하기</h2><p>첫 일정을 추가해 오늘 챙길 일을 정리해 보세요.</p>
     <div class="actions">${btn("new", "첫 일정 추가", "primary")}${btn("demo", "예시로 둘러보기")}${btn("account-overview", "계정 연결")}</div>
     <div class="actions">${btn("restore-guide", "암호화 백업에서 복원", "iconbtn")}${btn("onboarding-done", "나중에", "iconbtn")}</div>
-    </div><img src="/haru.png" alt="" width="104" height="104"></section>`;
+    </div></section>`;
 }
 
 function exampleDemo() {
@@ -75,6 +75,7 @@ function restoreGuide() {
     <div class="actions">${btn("restore", "백업 파일 선택", "primary")}${btn("close", "닫기")}</div></div>`);
 }
 
+let activeNewsTab = "official";
 function feedSection(news, group, name) {
   const sources = news.filter(s => s.group === group);
   const items = sources.flatMap(s => (s.rows || []).map(row => ({...row, source: s.name})))
@@ -97,14 +98,22 @@ function feedSection(news, group, name) {
   }).join("");
   const failed = sources.filter(s => s.error).length;
   const detailKey = group + "-sources";
-  const moreKey = group + "-items";
-  return `<section class="card feeds"><h3>${icon(group === "official" ? "advisory" : "inbox")}${name}</h3>
-    ${rows.length ? rows.slice(0, 4).map(item).join("") : `<p class="muted">${sources.some(s => s.loading) ? "최신 소식을 확인하고 있습니다." : failed ? "표시할 소식이 없습니다. 출처 상태를 확인해 주세요." : "아직 수신된 관련 소식이 없습니다."}</p>`}
-    ${rows.length > 4 ? `<details data-detail="${moreKey}" ${expandedFeeds.has(moreKey) ? "open" : ""}><summary>소식 더 보기 (${rows.length - 4})</summary>${rows.slice(4).map(item).join("")}</details>` : ""}
-    <details data-detail="${detailKey}" ${expandedFeeds.has(detailKey) ? "open" : ""}><summary>출처별 확인 시각${failed ? " · " + failed + "곳 조회 실패" : ""}</summary><ul>${status}</ul></details></section>`;
+  return `<div class="feeds" id="news-panel-${group}" role="tabpanel" aria-labelledby="news-tab-${group}">
+    <p class="muted small news-count">${name} ${rows.length}건 · 목록을 스크롤해 더 읽을 수 있습니다.</p>
+    <div class="news-list" id="news-list-${group}" data-scroll-key="news-${group}" tabindex="0" aria-label="${name} 목록">
+    ${rows.length ? rows.map(item).join("") : `<p class="empty">${sources.some(s => s.loading) ? "최신 소식을 확인하고 있습니다." : failed ? "표시할 소식이 없습니다. 출처 상태를 확인해 주세요." : "아직 수신된 관련 소식이 없습니다."}</p>`}
+    </div><details data-detail="${detailKey}" ${expandedFeeds.has(detailKey) ? "open" : ""}><summary>출처별 확인 시각${failed ? " · " + failed + "곳 조회 실패" : ""}</summary><ul class="source-status">${status || "<li>등록된 출처를 확인하고 있습니다.</li>"}</ul></details></div>`;
 }
 
 const expandedFeeds = new Set();
+document.addEventListener("keydown", e => {
+  if (e.target.dataset?.act !== "news-tab" || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const next = e.key === "Home" ? "official" : e.key === "End" ? "press" : activeNewsTab === "official" ? "press" : "official";
+  activeNewsTab = next;
+  render();
+  $("#news-tab-" + next)?.focus({preventScroll:true});
+});
 document.addEventListener("toggle", e => {
   const k = e.target.dataset?.detail;
   if (k && e.target.isConnected) {
@@ -129,16 +138,18 @@ function dashboardHome() {
     dash.analyzing ? "등록된 업무를 바탕으로 오늘의 순서를 정리하고 있습니다." :
     "현재 등록된 기한과 회신 대기 상태를 확인하세요.";
   const blocks = {
-    brief: data.onboarding ? "" : `<section class="focus daily briefing"><div><h2>하루 브리핑</h2><p>${E(summary)}</p></div><img src="/haru.png" alt="" width="104" height="104"></section>`,
+    brief: data.onboarding ? "" : `<section class="focus daily briefing"><div><h2>하루 브리핑</h2><p>${E(summary)}</p></div></section>`,
     agenda: data.onboarding ? "" : `<section class="agenda"><div class="sectionhead"><h2>오늘의 업무</h2>${rows.length ? `<span class="muted small">${status} · ${rows.length}건</span>` : ""}</div>
     ${taskList(ranked, reasons)}
     ${meetings.length ? '<section class="card stack space"><h3>오늘 Google 일정</h3>' +
       meetings.map(r => wrow(r.title, r.all_day ? "종일" : r.start.slice(11) + " ~ " + r.end.slice(11))).join("") +
       '</section>' : ""}
     ${upcoming.length ? `<details class="upcoming" data-detail="upcoming" ${expandedFeeds.has("upcoming") ? "open" : ""}><summary>다음 일정 · ${upcoming.length}건</summary>${taskList(upcoming)}</details>` : ""}</section>`,
-    news: `<section class="dashboard-news">
+    news: `<section class="dashboard-news card">
     <div class="sectionhead"><h2>노동관계법령 소식</h2>${btn("news.refresh", "지금 새로고침")}</div>
-    <div class="splitgrid">${feedSection(dash.news || [], "official", "공식 발표")}${feedSection(dash.news || [], "press", "언론 보도")}</div>
+    <div class="news-tabs" role="tablist" aria-label="소식 종류">${[["official","공식 발표"],["press","언론 보도"]].map(([id,name]) =>
+      `<button type="button" role="tab" id="news-tab-${id}" data-act="news-tab" data-id="${id}" aria-selected="${activeNewsTab === id}" aria-controls="news-panel-${id}" tabindex="${activeNewsTab === id ? 0 : -1}">${name}</button>`).join("")}</div>
+    ${feedSection(dash.news || [], activeNewsTab, activeNewsTab === "official" ? "공식 발표" : "언론 보도")}
     </section>`,
     review: '<div id="desk-home">' + deskHome() + '</div>',
     followups: '<div id="desk-followups">' + followupHome() + '</div>',

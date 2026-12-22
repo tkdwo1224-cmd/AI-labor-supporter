@@ -99,7 +99,9 @@ class Pet : Form
     NotifyIcon tray = new NotifyIcon();
     readonly Image mascot = Image.FromFile(Path.Combine(Path.GetDirectoryName(Program.Installed), "app", "web", "haru.png"));
     System.Windows.Forms.Timer poll = new System.Windows.Forms.Timer();
-    string theme = "lounge", popupBrowser = "";
+    string theme = "codex", popupBrowser = "";
+    bool petVisible = true;
+    ToolStripMenuItem petToggle = new ToolStripMenuItem("바탕화면 펫 표시");
     Point dragStart, start;
     bool moved, dragging, first, loginActive;
     int tick = 0;
@@ -152,6 +154,17 @@ class Pet : Form
         menu.Items.Add("비서 열기", null, (s, e) => Popup());
         menu.Items.Add("도구함", null, (s, e) => Popup("tools"));
         menu.Items.Add("설정", null, (s, e) => Popup("settings"));
+        petToggle.Checked = true;
+        petToggle.Click += (s, e) =>
+        {
+            try
+            {
+                Program.Call("settings", "pet_visible", !petVisible);
+                ApplyPetVisibility(!petVisible);
+            }
+            catch { Program.Report("펫 표시 설정을 저장하지 못했습니다. 잠시 후 다시 시도해 주세요."); }
+        };
+        menu.Items.Add(petToggle);
         shortcuts.Visible = false;
         menu.Items.Add(shortcuts);
         menu.Items.Add(new ToolStripSeparator());
@@ -323,6 +336,16 @@ class Pet : Form
         popupBrowser = browser;
         popupHandle = IntPtr.Zero;
     }
+    void ApplyPetVisibility(bool visible)
+    {
+        petVisible = visible;
+        petToggle.Checked = visible;
+        if (Visible != visible)
+        {
+            if (visible) Show();
+            else Hide();
+        }
+    }
     void Poll()
     {
         try
@@ -334,6 +357,7 @@ class Pet : Form
             if (tick++ % 3 != 0)
                 return;
             var r = Program.Call("native.poll");
+            ApplyPetVisibility(!r.ContainsKey("pet_visible") || (bool)r["pet_visible"]);
             ApplyHotkey((string)r["hotkey"]);
             string next = (string)r["theme"];
             if (next != theme)

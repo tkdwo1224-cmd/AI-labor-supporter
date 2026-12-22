@@ -41,13 +41,32 @@ class DashboardTests(unittest.TestCase):
                 self.assertEqual(dashboard.login_status(), expected)
 
     def test_theme_persists_for_web_and_pet(self):
-        self.assertNotIn("theme", self.app.store.settings())
+        self.assertEqual(self.app.store.settings()["theme"], "codex")
         for theme in ("desk", "dark", "codex"):
             self.app.dispatch("settings", {"theme": theme})
             self.assertEqual(self.app.state()["settings"]["theme"], theme)
             self.assertEqual(self.app.dispatch("native.poll", {})["theme"], theme)
         with self.assertRaises(ValueError):
             self.app.dispatch("settings", {"theme": "unknown"})
+
+    def test_workspace_ui_migration_once_and_pet_preference(self):
+        store = self.app.store
+        store.set("theme", "lounge")
+        store.set("home_layout", {"pinned": ["followups"], "folded": ["news"]})
+        store.save_task({"title": "기존 일정"})
+        with store.db() as db:
+            db.execute("DELETE FROM settings WHERE k='workspace_ui_1'")
+        updated = App(store.folder)
+        self.assertEqual(updated.state()["settings"]["theme"], "codex")
+        self.assertEqual(updated.state()["settings"]["workspace_previous_theme"], "lounge")
+        self.assertEqual(updated.state()["settings"]["home_layout"]["folded"], ["news"])
+        self.assertEqual(updated.state()["tasks"][0]["title"], "기존 일정")
+        updated.dispatch("settings", {"theme": "lounge", "pet_visible": False})
+        restarted = App(store.folder)
+        self.assertEqual(restarted.state()["settings"]["theme"], "lounge")
+        self.assertFalse(restarted.dispatch("native.poll", {})["pet_visible"])
+        with self.assertRaises(ValueError):
+            restarted.dispatch("settings", {"pet_visible": "false"})
 
     def test_briefing_grounding_cache_and_invalidation(self):
         store = self.app.store

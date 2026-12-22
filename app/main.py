@@ -46,7 +46,7 @@ def version_value(name):
 
 VERSION = version_value("VERSION")
 DISPLAY_VERSION = version_value("DISPLAY_VERSION")
-DEFAULT_THEME = "lounge"
+DEFAULT_THEME = "codex"
 
 
 def backup_contents(db):
@@ -769,7 +769,7 @@ class App:
         elif op == "chat":
             return self.chat(d)
         elif op == "settings":
-            for k in ("browser", "theme", "motion", "hotkey", "search_folder", "file_contents", "engine"):
+            for k in ("browser", "theme", "motion", "pet_visible", "hotkey", "search_folder", "file_contents", "engine"):
                 if k not in d:
                     continue
                 v = d[k]
@@ -777,9 +777,9 @@ class App:
                     v = search_files.configure(str(v))
                 elif k == "file_contents":
                     v = bool(v)
-                elif k == "motion":
+                elif k in ("motion", "pet_visible"):
                     if not isinstance(v, bool):
-                        raise ValueError("화면 움직임 설정을 확인해 주세요.")
+                        raise ValueError("화면 표시 설정을 확인해 주세요.")
                 elif (
                     v
                     not in {
@@ -971,6 +971,7 @@ class App:
                 ],
                 "browser": settings.get("browser", "edge"),
                 "theme": settings.get("theme", DEFAULT_THEME),
+                "pet_visible": settings.get("pet_visible", True),
                 "hotkey": settings.get("hotkey", HOTKEYS[0]),
             }
         elif op == "native.research_result":
@@ -1123,6 +1124,7 @@ def run():
                 "/haru-face.png": "haru-face.png",
                 "/app.css": "app.css",
                 "/themes.css": "themes.css",
+                "/layout.css": "layout.css",
                 "/icon.svg": "icon.svg",
             }
             if u.path not in assets:

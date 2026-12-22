@@ -86,7 +86,22 @@ class Store:
                 SELECT 'legacy',coalesce((SELECT min(at) FROM messages WHERE thread='legacy'),?)
                 WHERE EXISTS(SELECT 1 FROM messages WHERE thread='legacy') OR NOT EXISTS(SELECT 1 FROM chat_threads)
             """, (now(),))
+        self.migrate_workspace_ui()
         self.repair_mail_cache()
+
+    def migrate_workspace_ui(self):
+        # Apply the new default once, without replacing later personal choices.
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM settings WHERE k='workspace_ui_1'").fetchone():
+                return
+            previous = db.execute("SELECT v FROM settings WHERE k='theme'").fetchone()
+            if previous:
+                db.execute("INSERT OR IGNORE INTO settings VALUES('workspace_previous_theme',?)",
+                           (previous[0],))
+            db.execute("INSERT OR REPLACE INTO settings VALUES('theme',?)", (json.dumps("codex"),))
+            db.execute("INSERT OR IGNORE INTO settings VALUES('pet_visible','true')")
+            db.execute("INSERT INTO settings VALUES('workspace_ui_1','true')")
 
     def repair_mail_cache(self):
         with self.db() as db:

@@ -24,7 +24,7 @@ PANELS = {
 }
 LABELS = {"theme": "테마", "hotkey": "비서 열기 단축키", "motion": "화면 효과",
           "home_layout": "오늘 화면", "desk_rules": "회신 확인 기한"}
-DEFAULTS = {"theme": "lounge", "hotkey": HOTKEYS[0], "motion": True,
+DEFAULTS = {"theme": "codex", "hotkey": HOTKEYS[0], "motion": True,
             "home_layout": {"pinned": [], "folded": []}, "desk_rules": {}}
 
 

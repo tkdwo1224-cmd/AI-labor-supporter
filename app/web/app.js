@@ -177,6 +177,7 @@ function errorMsg(e) {
 }
 function dialog(title, html) {
   const d = $("#dialog");
+  d.classList.remove("mail-reader");
   $("#dialog-content").innerHTML =
     `<div class="dlghead"><h2>${E(title)}</h2><button class="iconbtn" data-act="close" aria-label="닫기">${icon("x")}</button></div>${html}<p class="err feedback space" role="status"></p>`;
   if (!d.open) d.showModal();
@@ -186,7 +187,7 @@ function closeDialog() {
 }
 async function refresh(force = true) {
   const sequence = ++refreshSequence;
-  const latest = await api("state", {thread:chatThread});
+  const latest = await api("state", {thread:chatThread, inbox:view === "inbox" ? inboxFilters : undefined});
   if (sequence < appliedSequence) {
     if (force) render();
     return;
@@ -226,6 +227,7 @@ async function refresh(force = true) {
   }
   if (!force && view === "home" && !$("#dialog").open && !working) refreshDesk().catch(() => {});
   if (!force && view === "memos" && !working && !$("#dialog").open) await loadMemos();
+  if (view === "inbox") maybeInboxBrief();
 }
 function navigate(id) {
   const changed = id !== view;
@@ -248,6 +250,7 @@ function navigate(id) {
   if (id === "archive") loadArchive().catch(errorMsg);
   if (id === "home") refreshDesk().catch(errorMsg);
   if (id === "changes") loadPersonalHistory().catch(errorMsg);
+  if (id === "inbox") refresh(true).catch(errorMsg);
 }
 function heading(title, actions = "") {
   return `<div class="heading"><div><h1>${E(title)}</h1></div>${actions}</div>`;
@@ -299,7 +302,7 @@ function calendar() {
 }
 function inbox() {
   return (
-    heading("수신함") +
+    heading("수신함", mailConnectionControls()) +
     inboxOverview()
   );
 }
@@ -793,22 +796,27 @@ function bindDrop() {
 }
 async function showItem(id) {
   const r = await api("item.get", { id });
+  const briefItem = data.inbox_workspace?.brief.groups.flatMap(group => group.items).find(item => item.id === id);
+  const summaryText = r.summary || briefItem?.summary;
+  const originLabel = r.provider === "Notion" ? "Notion 원문 열기" :
+    r.provider === "Gmail" && (r.origin || "").includes("#all/") ? "Gmail 원문 열기" : r.provider + " 메일함 열기";
   const origin =
     /^https:\/\/(mail\.google\.com|mail\.naver\.com|mail\.daum\.net|(?:www\.)?notion\.so)\//.test(
       r.origin || "",
     )
-      ? `<a href="${E(r.origin)}" target="_blank" rel="noreferrer">원문 열기</a>`
+      ? `<a class="secondary mail-original-link" href="${E(r.origin)}" target="_blank" rel="noopener noreferrer">${E(originLabel)} ↗</a>`
       : "";
   const {title, due} = mailSuggestion(r);
-  const body = `<p class="note space">${E(r.body || "가져온 본문이 없습니다.")}</p>`;
+  const body = `<section class="mail-reader-original"><h3>가져온 원문 본문</h3><div class="mail-body" tabindex="0" aria-label="메일 원문 본문">${E(r.body || "가져온 본문이 없습니다.")}</div></section>`;
   dialog(
     r.title || "자료",
-    `<div class="actions"><span class="pill">${E(r.provider)}</span>${origin}</div>
-    ${r.summary ? `<h3 class="space">AI 요약</h3><p class="note">${E(r.summary)}</p>
-      <details class="space"><summary>가져온 본문 보기</summary>${body}</details>` : body}
-    ${title ? `<h3>일정·업무 제안</h3><p class="note">${E([title, due && relativeDate(due)].filter(Boolean).join(" · "))}</p>` : ""}
-    <div class="actions space">${btn("summarize", "AI 요약", "primary", id)}${btn("item-task", "업무로 등록", "secondary", id)}${r.provider !== "Notion" ? btn("desk-track", "회신 추적", "secondary", id) : ""}</div>`,
+    `<div class="mail-reader-meta"><span class="mailbox-tag" data-provider="${E(r.provider)}">${E(r.provider)}</span><small>${E(relativeDate(r.updated))}</small></div>
+    <div class="actions mail-reader-actions">${origin}${btn("summarize", r.summary ? "AI 다시 요약" : "AI 요약", "secondary", id)}${btn("item-task", "업무로 등록", "secondary", id)}${r.provider !== "Notion" ? btn("desk-track", "회신 추적", "secondary", id) : ""}</div>
+    ${summaryText ? `<section class="mail-reader-summary"><h3>AI 요약</h3><p class="note">${E(summaryText)}</p>${!r.summary && briefItem?.action ? `<p class="muted small">할 일 · ${E(briefItem.action)}</p>` : ""}${!r.summary && briefItem?.quote ? `<p class="muted small">근거 · ${E(briefItem.quote)}</p>` : ""}</section>` : ""}
+    ${title ? `<p class="note muted">일정·업무 제안 · ${E([title, due && relativeDate(due)].filter(Boolean).join(" · "))}</p>` : ""}
+    ${body}`,
   );
+  $("#dialog").classList.add("mail-reader");
 }
 function localISO(d) {
   return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -971,6 +979,18 @@ document.addEventListener("click", async (ev) => {
         if ($("#dialog[open] #account-overview")) accountOverview();
       }
       toast(x.count + "건을 확인했습니다.");
+    } else if (a === "inbox-provider") {
+      await changeInboxFilter({provider:id, page:1});
+    } else if (a === "inbox-page") {
+      await changeInboxFilter({page:Number(id)});
+    } else if (a === "inbox-clear") {
+      inboxDraft = "";
+      await changeInboxFilter({query:"", page:1});
+    } else if (a === "inbox-brief") {
+      await requestInboxBrief(true);
+    } else if (a === "inbox-auto") {
+      await api("settings", {inbox_auto_brief:id === "on"});
+      await refresh(true);
     } else if (a === "item") await showItem(id);
     else if (a === "summarize") {
       b.textContent = "요약 중…";
@@ -1105,6 +1125,7 @@ document.addEventListener("change", async (e) => {
   }
 });
 document.addEventListener("input", (e) => {
+  if (e.target.id === "inbox-query") inboxDraft = e.target.value;
   if (e.target.closest("#prefs,#searchform,#askform,#advisor-quick")) formDirty = true;
   if (e.target.matches("#advisor-quick textarea[name=question]")) quickQuestion = e.target.value;
 });
@@ -1128,6 +1149,11 @@ document.addEventListener("submit", async (e) => {
   if (b) b.disabled = true;
   working = true;
   try {
+    if (formId === "inbox-search") {
+      inboxDraft = String(d.query || "").trim();
+      await changeInboxFilter({query:inboxDraft, page:1});
+      return;
+    }
     if (formId === "feedback-form") {
       const preview = b?.value !== "draft";
       const draft = await api(preview ? "feedback.prepare" : "feedback.save", d);

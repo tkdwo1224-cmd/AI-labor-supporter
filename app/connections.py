@@ -747,24 +747,7 @@ class Connections:
             + "\n"
             + r["body"]
         )
-        if engine == "Claude":
-            v = self.vault.read()
-            if not v.get("claude_key") or not v.get("claude_model"):
-                raise ValueError("설정에서 Claude 키와 모델 ID를 지정해 주세요.")
-            result = request_json(
-                "https://api.anthropic.com/v1/messages",
-                {"x-api-key": v["claude_key"], "anthropic-version": "2023-06-01"},
-                {
-                    "model": v["claude_model"],
-                    "max_tokens": 1200,
-                    "messages": [{"role": "user", "content": prompt}],
-                },
-            )
-            answer = "\n".join(
-                x["text"] for x in result["content"] if x["type"] == "text"
-            )
-        else:
-            answer = ai.ask(prompt, self.store.folder)
+        answer = self.ask_mail(prompt, engine)
         o = ai.json_object(answer)
         summary = str(o.get("summary", ""))[:6000]
         if not summary:
@@ -781,6 +764,27 @@ class Connections:
         if not updated:
             raise ValueError("원문이 갱신되었습니다. 요약을 다시 실행해 주세요.")
         return {"summary": summary, "suggestion": suggestion}
+
+    def ask_mail(self, prompt, engine, *, max_tokens=1200, isolated=False):
+        if engine == "Claude":
+            v = self.vault.read()
+            if not v.get("claude_key") or not v.get("claude_model"):
+                raise ValueError("설정에서 Claude 키와 모델 ID를 지정해 주세요.")
+            result = request_json(
+                "https://api.anthropic.com/v1/messages",
+                {"x-api-key": v["claude_key"], "anthropic-version": "2023-06-01"},
+                {
+                    "model": v["claude_model"],
+                    "max_tokens": max_tokens,
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+            )
+            return "\n".join(
+                x["text"] for x in result["content"] if x["type"] == "text"
+            )
+        if isolated:
+            return ai.ask(prompt, self.store.folder, isolated=True)
+        return ai.ask(prompt, self.store.folder)
 
 
 def stamp_service(value):

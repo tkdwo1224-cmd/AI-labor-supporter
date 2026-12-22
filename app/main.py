@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 import ai
 from dashboard import Dashboard
+from inbox_workbench import InboxWorkbench
 from advisory import Advisory, CATEGORIES, TERMS
 from advisory_archive import AdvisoryArchive
 from advisory_research import TOPICS
@@ -95,6 +96,7 @@ class App:
     def __init__(self, folder):
         self.store = Store(folder)
         self.conn = Connections(self.store)
+        self.inbox_workbench = InboxWorkbench(self.store, self.conn)
         self.google = Google(self.conn.vault)
         self.calendar = PersonalCalendar(self.store, self.google)
         self.memos = PersonalMemos(self.store, self.conn.vault, self.google)
@@ -125,7 +127,7 @@ class App:
             self.store.set("failed_release", failed.read_text("utf-8-sig").strip())
             failed.unlink()
 
-    def state(self, thread=None):
+    def state(self, thread=None, inbox_options=None):
         opts = self.store.settings()
         with self.store.db() as db:
             thread = self.store.current_chat(db, thread)
@@ -149,6 +151,7 @@ class App:
             "calendar": self.calendar.view(),
             "mobile_labels": self.calendar.mobile_labels(),
             "inbox": self.store.listing("inbox"),
+            "inbox_workspace": self.inbox_workbench.view(inbox_options) if isinstance(inbox_options, dict) else None,
             "tools": self.store.listing("tools"),
             "messages": messages,
             "chat_thread": thread,
@@ -676,7 +679,9 @@ class App:
             return self.advisory_request(op, d)
         s = self.store
         if op == "state":
-            return self.state(d.get("thread"))
+            return self.state(d.get("thread"), d.get("inbox"))
+        if op == "inbox.brief":
+            return self.inbox_workbench.generate(force=d.get("force") is True)
         if op in ("chat.new", "chat.open"):
             return {"thread": self.store.chat_select(d.get("thread"), create=op == "chat.new")}
         if op == "chat.delete":
@@ -769,7 +774,7 @@ class App:
         elif op == "chat":
             return self.chat(d)
         elif op == "settings":
-            for k in ("browser", "theme", "motion", "pet_visible", "hotkey", "search_folder", "file_contents", "engine"):
+            for k in ("browser", "theme", "motion", "pet_visible", "inbox_auto_brief", "hotkey", "search_folder", "file_contents", "engine"):
                 if k not in d:
                     continue
                 v = d[k]
@@ -777,7 +782,7 @@ class App:
                     v = search_files.configure(str(v))
                 elif k == "file_contents":
                     v = bool(v)
-                elif k in ("motion", "pet_visible"):
+                elif k in ("motion", "pet_visible", "inbox_auto_brief"):
                     if not isinstance(v, bool):
                         raise ValueError("화면 표시 설정을 확인해 주세요.")
                 elif (
@@ -1032,6 +1037,7 @@ class App:
                 self.archive.load_schema()
                 self.desk.load_schema()
                 self.personalize.load_schema()
+                self.inbox_workbench.load_schema()
         else:
             raise ValueError("지원하지 않는 요청입니다.")
         return {"ok": True}
